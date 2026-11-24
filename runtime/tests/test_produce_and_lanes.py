@@ -75,14 +75,23 @@ class LaneResourceTests(Base):
                 vcr.dispatch(SimpleNamespace(project=str(self.project), lanes=[lane], phase='auto'))
             return json.loads(out.getvalue())
 
-    def test_second_browser_lane_is_refused_but_local_lane_runs(self):
-        music = [{'lane': 'music', 'pid': 1, 'phase': 'lane'}]
+    def test_fourth_browser_lane_is_refused_but_local_lane_runs(self):
+        # owner 2026-11-24: up to three browser lanes (own ego spaces) run at once
+        two = [{'lane': 'music', 'pid': 1, 'phase': 'lane'},
+               {'lane': 'image_creator_01', 'pid': 2, 'phase': 'production', 'route_key': 'image_creator_01:production'}]
+        out = self._dispatch('seedance', 'production', two)
+        self.assertEqual(out['skipped'][0]['reason'], 'TEST_STOP')  # third browser lane passes the cap
+        three = two + [{'lane': 'flow', 'pid': 3, 'phase': 'lane'}]
         with self.assertRaises(SystemExit) as cm:
-            self._dispatch('seedance', 'production', music)
+            self._dispatch('seedance', 'production', three)
         self.assertIn('SEQUENTIAL_OWNER_EXISTS', str(cm.exception))
+        self.assertIn('3 browser lane owner(s)', str(cm.exception))
         # a local lane passes the owner check (and stops at the stubbed gate)
-        out = self._dispatch('image_qc', None, music)
+        out = self._dispatch('image_qc', None, three)
         self.assertEqual(out['skipped'][0]['reason'], 'TEST_STOP')
+
+    def test_caps_are_three_browser_one_local(self):
+        self.assertEqual((lane_sessions.BROWSER_LANE_CAP, lane_sessions.LOCAL_LANE_CAP), (3, 1))
 
     def test_second_local_lane_is_refused(self):
         qc = [{'lane': 'seedance_qc', 'pid': 1, 'phase': 'lane'}]

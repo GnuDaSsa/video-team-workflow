@@ -40,7 +40,7 @@ Review lenses — load only when the block has that risk; none is a template:
 **Production phase, preprod shelf project:** `production-card.md` only — one
 `run-block` call per block; open other docs only when a STOPPED result names them.
 
-**Production phase, legacy project:** `seedance-production.md` and `aside-operator.md`. The
+**Production phase, legacy project:** `seedance-production.md` and `browser-operator.md`. The
 canonical executable is `scripts/runway_ui_helper.py`; runtimes may keep a
 shim but must not fork Runway UI/recovery logic.
 
@@ -57,9 +57,13 @@ Not loaded by default: `incidents.md` (history), `image-qc-source-frame-standard
 - Before every Generate: `scripts/runway_ui_helper.py settings-verify --project
   <p> --block <BLOCK> --visible-model '<label>' --duration-sec <seconds>`
   (Seedance 2.0 only); re-run after recovery, refresh, wake or deck change.
-- Runway visible Aside is the source of truth: attach `aside repl` to the
-  existing Runway tab by exact `targetId`; no other browser, API, hidden input
-  or coordinate route. Checkpoint before `ATTACH`; recovery, queue
+- Runway in the lane's own ego lite space is the source of truth (`browser-operator.md`):
+  `runtime/scripts/ego_bridge.py bind` the exact session once; every call re-checks space, page
+  and `sessionId`; no other browser, Aside, API, Computer Use or coordinate route. New reference
+  bytes upload in the background via `ego_bridge.py upload` (refuses bytes Runway holds). Several
+  same-named Recents/generated tiles = upload the bundle's `RW_<sha12>` bytes and select that
+  unique name; no visual-compare loops (2026-11-19 Seongnam B01 stalled 30+ min). Generate only via
+  `runway_ui_helper.py generate-once`. Checkpoint before `ATTACH`; recovery, queue
   (`queue-cycle`, `queue-doctor`, `queue-exit-check`, two active jobs) and
   completion evidence are owned by `seedance-production.md`.
 - Character-sheet gate, duration lock, Audio: `seedance-shared-contract.md`.
@@ -67,4 +71,4 @@ Not loaded by default: `incidents.md` (history), `image-qc-source-frame-standard
 Prompting is single-agent, sequential and non-GUI (no workers, schedulers,
 observers, browser, Computer Use, `osascript`, file chooser). After the shelf is
 locked (or a legacy pack attested) the same lane uses the
-single visible Aside route.
+single ego lite route.

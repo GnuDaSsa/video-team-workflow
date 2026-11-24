@@ -25,7 +25,7 @@ ROUTES = {
     'image_creator_02:production': (None, None, 'image_generation_execution'),
     'image_qc': (None, None, 'image_qc'),
     'seedance:prompting': (ASTRA_MODEL, ASTRA_EFFORT, 'video_prompt_authoring'),
-    'seedance:production': (None, None, 'aside_cli_and_computer_use'),
+    'seedance:production': (None, None, 'ego_browser_runway_production'),
     'flow': (None, None, 'google_flow_gui_production'),
     'seedance_qc': (None, None, 'video_qc'),
     'package': (None, None, 'package_and_delivery_flow'),

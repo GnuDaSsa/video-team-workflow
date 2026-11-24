@@ -9,7 +9,7 @@ Seedance stays the provider for every shot not listed here. Never run Flow and R
 
 ## Procedure per block
 1. Verify the image file sha256 and the prompt sha256 against `inputs.json`.
-2. Google Flow (labs.google/fx/tools/flow) in the existing Aside profile; GUI work goes through the Aside CLI. Use the settings in `inputs.json` (model, mode, aspect 16:9, duration, outputs). Read the displayed credit cost before Generate; if it exceeds the remaining budget in the intent, stop with `NEEDS_USER`.
+2. Google Flow (labs.google/fx/tools/flow) in this lane's own ego lite space: `python3 /Users/gnudas/Documents/Codex/video-team-runtime/runtime/scripts/ego_bridge.py bind --project <p> --lane flow --session-url <exact Flow project URL> --open`; GUI work goes only through `ego_bridge.py` (Generate = `submit-once --key <BLOCK>`, download = `download --dest media/06_…`). Use the settings in `inputs.json` (model, mode, aspect 16:9, duration, outputs). Read the displayed credit cost before Generate; if it exceeds the remaining budget in the intent, stop with `NEEDS_USER`.
 3. Generate once. Wait in the same turn. A policy rejection or failure is recorded in `lanes/flow/blocks/<BLOCK>/result.json`; up to 1 retry only if the intent allows it.
 4. Download the result, register it in `media/06_videos_candidates_영상후보/` with provider `google_flow`, the block id, the prompt hash and the image asset id. Copy the edit copy to the path given in the intent if one is given.
 5. Record `lanes/flow/blocks/<BLOCK>/result.json`: model, mode, duration, credits shown, file path, asset_id, sha256.

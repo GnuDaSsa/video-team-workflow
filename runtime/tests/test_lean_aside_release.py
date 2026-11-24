@@ -30,86 +30,9 @@ URL = 'https://app.runwayml.com/video-tools/teams/test/ai-tools/generate?session
 BINDING = {'version': bridge.VERSION, 'target_id': 'TARGET', 'session_url': URL}
 
 
-class AsideBridgeTests(unittest.TestCase):
-    def test_exact_url_rejects_host_path_and_session_errors(self):
-        for bad in ('https://evil.test/ai-tools/generate?sessionId=x',
-                    URL.replace('https:', 'http:'), URL + '&sessionId=two',
-                    URL.split('?')[0], 'https://app.runwayml.com/home?sessionId=x'):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                bridge.session_identity(bad)
-
-    def test_cli_invokes_only_repl_and_parses_marker(self):
-        with patch.object(bridge.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, bridge.MARKER + '{"ok":true}\n[ok]', '')) as run:
-            self.assertEqual(bridge.repl('exact code'), {'ok': True})
-            self.assertEqual(run.call_args.args[0], [bridge.CLI, 'repl', 'exact code'])
-            self.assertEqual(run.call_args.kwargs['timeout'], 60)
-
-    def test_ambiguous_or_missing_result_fails(self):
-        for stdout in ('[ok]', bridge.MARKER+'1\n'+bridge.MARKER+'2'):
-            with patch.object(bridge.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout, '')):
-                with self.assertRaises(ValueError): bridge.repl('code')
-
-    def test_cli_error_has_no_fallback_or_retry(self):
-        with patch.object(bridge.subprocess, 'run', side_effect=subprocess.TimeoutExpired('repl', 60)) as run:
-            with self.assertRaisesRegex(ValueError, 'TRANSPORT_ERROR'): bridge.repl('code')
-            self.assertEqual(run.call_count, 1)
-
-    def test_binding_required_before_any_cli(self):
-        with tempfile.TemporaryDirectory() as td, patch.object(bridge, 'repl') as run:
-            self.assertEqual(bridge.browser_js('danger()', Path(td)/'absent')[0], 3)
-            run.assert_not_called()
-
-    def test_bound_project_and_prompt_path_cannot_be_crossed(self):
-        with tempfile.TemporaryDirectory() as td:
-            root=Path(td);path=root/'binding.json'
-            path.write_text(json.dumps({**BINDING,'project':str(root/'one')}))
-            with patch.dict(os.environ,{'RUNWAY_ASIDE_BINDING':str(path)}):
-                self.assertTrue(bridge.require_project(root/'one'))
-                with self.assertRaisesRegex(ValueError,'PROJECT_MISMATCH'):
-                    bridge.require_project(root/'two')
-                with self.assertRaisesRegex(ValueError,'PROMPT_OUTSIDE'):
-                    bridge.require_project(prompt_file=root/'two/prompt.txt')
-
-    def test_malformed_binding_fails_closed(self):
-        with tempfile.TemporaryDirectory() as td, patch.object(bridge, 'repl') as run:
-            p=Path(td)/'b.json';p.write_text('[]')
-            self.assertEqual(bridge.browser_js('danger()', p)[0], 3)
-            run.assert_not_called()
-
-    def test_generated_js_refuses_wrong_or_duplicate_target_before_action(self):
-        # Execute the actual emitted script with a stub browser API, not a text assertion.
-        node=shutil.which('node'); self.assertTrue(node)
-        tab={'targetId':'TARGET','url':URL,'active':True,'focusedWindow':True}
-        cases=[([tab],URL,True,False),
-               ([{**tab,'targetId':'WRONG'}],URL,False,False),
-               ([tab,tab],URL,False,False),
-               ([tab],URL.replace('one','two'),False,False),
-               ([{**tab,'active':False}],URL,False,True)]
-        for tabs, page_url, accepted, active in cases:
-            script=bridge.binding_script(BINDING,'(touches++, true)',require_active=active)
-            code=('let touches=0;global.URL=undefined;global.listBrowserTabs=async()=>'+json.dumps(tabs)+';'
-                  'global.attachBrowserTab=async()=>({url:async()=>'+json.dumps(page_url)+'});'
-                  +'(async()=>{'+script+';console.log("TOUCHES="+touches);})().catch(e=>console.log("REFUSED="+touches));')
-            result=subprocess.run([node,'-e',code],capture_output=True,text=True)
-            self.assertEqual(result.returncode,0,result.stderr)
-            self.assertIn('TOUCHES=1' if accepted else 'TOUCHES=0',result.stdout)
-            if not accepted: self.assertIn('__aside_bridge_error',result.stdout)
-
-    def test_dom_location_recheck_and_unique_editor_guard_exist(self):
-        with tempfile.TemporaryDirectory() as td, patch.object(bridge, 'repl', return_value=True) as repl:
-            p=Path(td)/'b.json';p.write_text(json.dumps(BINDING))
-            self.assertEqual(bridge.browser_js('true',p)[0],0)
-            self.assertIn('ASIDE_SESSION_CHANGED_BEFORE_DOM',repl.call_args.args[0])
-        helper=(ROOT/'codex-skills/seedance-prompt-en/scripts/runway_ui_helper.py').read_text()
-        self.assertIn('PROMPT_CHANGED_BEFORE_PASTE',helper)
-        for name in ('def cmd_js_click_file_input','def cmd_paste_image'):
-            self.assertNotIn(name,helper)
-        # Native modal ownership may compare the front window to CLI-bound
-        # identity; it must not become a front-tab DOM/control fallback.
-        native_guard = helper.split('def native_picker_guard()', 1)[1].split('def run_verified(', 1)[0]
-        self.assertIn('ABORT_NATIVE_WINDOW_CHANGED', native_guard)
-        self.assertIn('ABORT_NATIVE_TAB_CHANGED', native_guard)
-        self.assertNotIn('active tab of front window', helper.replace(native_guard, ''))
+# AsideBridgeTests retired 2026-11-24 with the Aside transport (aside_bridge.py is a refusing stub).
+# The same guarantees for ego lite live in test_ego_bridge.py / test_seedance_ego_owner_route.py.
+# Original class: video-team-runtime/_backup/ego_migration_20261123/workflow_before_20261124/runtime/tests/test_lean_aside_release.py
 
 
 class SemanticRegressionTests(unittest.TestCase):

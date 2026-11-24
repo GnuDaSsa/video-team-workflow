@@ -49,6 +49,11 @@ class FakePage:
             return True
         return True
 
+    def wait(self, condition, timeout_ms=8000):
+        # ego_bridge polls the condition body from Node; the fake answers it like a js() call.
+        self.calls.append(('wait', condition))
+        return self.js(condition)
+
     def act(self, body):
         self.calls.append(('act', body))
         return True

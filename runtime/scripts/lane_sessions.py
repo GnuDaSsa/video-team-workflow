@@ -6,9 +6,11 @@ model time per step, 57 compactions in four days). A lane session starts from
 a short work order instead, writes its state to files, returns a few-line
 `session_result.json` and exits; the director reads only that.
 
-Rules kept: one lane session at a time (one Runway tab, one browser owner); no
-daemons, schedulers or parallel browser loops; payment, public upload,
-submission, login and deletion gates stay with the user via the director.
+Rules kept: at most BROWSER_LANE_CAP browser lane sessions (each in its own ego lite space,
+owner 2026-11-24 "3개로") plus LOCAL_LANE_CAP local lane; one session per project lane; the
+Runway account's active slots are shared by every project; no daemons, schedulers or extra
+browser loops; payment, public upload, submission, login and deletion gates stay with the
+user via the director.
 """
 from __future__ import annotations
 
@@ -22,6 +24,12 @@ import time
 # gets the "wait for your last generation" toast. A production session therefore
 # submits into the free slots and ends; a harvest session empties them.
 RUNWAY_ACTIVE_SLOTS = 2
+# Machine-wide lane-session caps (owner 2026-11-24 item 37: browser lanes "3개로"; local stays 1).
+# Each browser lane drives its own ego lite space; the Runway account and its slots are shared.
+BROWSER_LANE_CAP = 3
+LOCAL_LANE_CAP = 1
+# A job another project clicked within this window may still occupy a shared account slot.
+ACCOUNT_BUSY_WINDOW_HOURS = 3
 # Seedance 2.5 on Unlimited runs one job at a time (a second Generate only queues behind it);
 # credits mode runs jobs in parallel again (new-lover 2026-11-10).
 UNLIMITED_25_SLOTS = 1
@@ -32,16 +40,46 @@ UNLIMITED_25_SLOTS = 1
 HOLD_PATH = Path(os.environ.get('VIDEO_TEAM_PROVIDER_HOLD',
                                 '/Users/gnudas/Documents/Codex/video-team-runtime/PROVIDER_HOLD.json'))
 REASON_CODES = ('SUBMITTED', 'HARVESTED', 'SLOT_BUSY', 'IN_QUEUE', 'ACCOUNT_WARNING',
-                'PROMPT_CLEAR_FAILED', 'ASIDE_UNAVAILABLE', 'UI_STALE', 'ATTACH_FAILED',
+                'PROMPT_CLEAR_FAILED', 'BROWSER_UNAVAILABLE', 'UI_STALE', 'ATTACH_FAILED',
                 'NEEDS_USER', 'OTHER')
-# Lanes whose session must reach the Aside CLI / native chooser (outside the
-# workspace sandbox). Everything else runs in the workspace-write sandbox.
+# 2026-11-23 Aside -> ego lite: results written by older sessions/prompts still say ASIDE_UNAVAILABLE.
+REASON_CODE_ALIASES = {'ASIDE_UNAVAILABLE': 'BROWSER_UNAVAILABLE'}
+BROWSER_BRIDGE = Path(__file__).resolve().parent / 'ego_bridge.py'
+# Lanes whose session must reach ego lite (`ego-browser`, outside the workspace
+# sandbox). Everything else runs in the workspace-write sandbox.
 GUI_ROUTES = {'seedance:production', 'music', 'flow', 'image_creator_01:production', 'image_creator_02:production'}
 RESULT_NAME = 'session_result.json'
 CARD_CANDIDATES = (
     Path.home() / '.codex/skills/seedance-prompt-en/production-card.md',
     Path(__file__).resolve().parents[2] / 'codex-skills/seedance-prompt-en/production-card.md',
 )
+
+
+# Runway routes drive the canonical Seedance helper; it must already speak ego_bridge, or a lane
+# would get ego instructions while the helper still expects an Aside binding (2026-11-23 migration).
+RUNWAY_ROUTES = {'seedance:production', 'image_creator_01:production', 'image_creator_02:production'}
+# Same resolution as the runtime shim (runway_ui_helper.py): a repo checkout's codex-skills copy, else live.
+_REPO_RUNWAY_HELPER = Path(__file__).resolve().parents[2] / 'codex-skills/seedance-prompt-en/scripts/runway_ui_helper.py'
+LIVE_RUNWAY_HELPER = (_REPO_RUNWAY_HELPER if _REPO_RUNWAY_HELPER.is_file()
+                      else Path.home() / '.codex/skills/seedance-prompt-en/scripts/runway_ui_helper.py')
+EGO_CLI = Path.home() / '.local/bin/ego-browser'
+
+
+def browser_stack_problem(route_key: str) -> str:
+    """'' when the browser stack for this route is migrated to ego lite, else the refusal."""
+    if route_key not in GUI_ROUTES:
+        return ''
+    if not EGO_CLI.is_file():
+        return f'EGO_BROWSER_UNAVAILABLE: {EGO_CLI} missing (ego lite onboarding)'
+    if route_key in RUNWAY_ROUTES:
+        try:
+            text = LIVE_RUNWAY_HELPER.read_text(encoding='utf-8')
+        except OSError:
+            return f'EGO_MIGRATION_INCOMPLETE: {LIVE_RUNWAY_HELPER} unreadable'
+        if 'import ego_bridge' not in text:
+            return (f'EGO_MIGRATION_INCOMPLETE: {LIVE_RUNWAY_HELPER} still drives Aside; apply the reviewed '
+                    'skill diffs (_backup/ego_migration_20261123/MIGRATION_ego.md) before any Runway lane')
+    return ''
 
 
 def policy_path(root: Path) -> Path:
@@ -102,7 +140,7 @@ def produced_blocks(project: Path) -> set[str]:
 
 
 def production_batch(project: Path, released: list[str], requested: list[str] | None = None,
-                     slots: int = RUNWAY_ACTIVE_SLOTS) -> tuple[list[str], list[str]]:
+                     slots: int = RUNWAY_ACTIVE_SLOTS, busy_elsewhere: int = 0) -> tuple[list[str], list[str]]:
     """Released blocks without a provider job that fit the free Runway slots, and what remains.
 
     A generated-but-not-downloaded job still counts as holding a slot, so with two
@@ -116,8 +154,35 @@ def production_batch(project: Path, released: list[str], requested: list[str] | 
             raise SystemExit(f'BLOCKS_NOT_RELEASED: {unknown}')
         # an explicit --blocks request is a retake: generate again even if a job exists
         pending = list(requested)
-    free = max(0, slots - len(undownloaded_jobs(project)))
+    free = max(0, slots - len(undownloaded_jobs(project)) - max(0, busy_elsewhere))
     return pending[:free], pending[free:]
+
+
+def account_busy_elsewhere(project: Path, projects: list[Path], now: dt.datetime | None = None) -> list[str]:
+    """Runway slots are per account, not per project: jobs other projects clicked within
+    ACCOUNT_BUSY_WINDOW_HOURS and have not downloaded still count against this project's slots."""
+    now = now or dt.datetime.now().astimezone()
+    busy = []
+    for other in projects:
+        if Path(other).resolve() == Path(project).resolve():
+            continue
+        try:
+            jobs = _provider_jobs(Path(other))
+        except SystemExit:  # a corrupt foreign ledger counts as busy, never as free
+            busy.append(f'{Path(other).name}:LEDGER_CORRUPT')
+            continue
+        for job in jobs:
+            if job.get('downloaded') or not job.get('block_id'):
+                continue
+            stamp = job.get('clicked_at') or job.get('accepted_at')
+            try:
+                when = dt.datetime.fromisoformat(str(stamp).replace('Z', '+00:00'))
+                when = when if when.tzinfo else when.astimezone()
+            except ValueError:
+                continue
+            if (now - when).total_seconds() <= ACCOUNT_BUSY_WINDOW_HOURS * 3600:
+                busy.append(f"{Path(other).name}:{job['block_id']}")
+    return busy
 
 
 def latest_handoff(project: Path) -> Path | None:
@@ -150,6 +215,11 @@ public upload/submission, or deletion. Anything else: decide and proceed, or ret
 Never start another session, agent, scheduler or watcher. If Runway shows any automation,
 auto-click, suspension or CAPTCHA warning: touch nothing more, status STOPPED,
 reason_code ACCOUNT_WARNING (the producer loop then holds every browser lane).
+Browser work (only browser lanes): ego lite only, through `python3 {BROWSER_BRIDGE}` in this
+lane's own space `vt-<project dir>-<lane>` (binding `lanes/<lane>/browser_binding.json`). Never
+Aside, Chrome, Safari, Computer Use or osascript; never touch the user's own ego space. Login,
+CAPTCHA or 2FA: `ego_bridge.py handoff --reason ...`, then NEEDS_USER with that exact action.
+ego lite not reachable (`ego-browser ready` fails): PARTIAL, reason_code BROWSER_UNAVAILABLE.
 """
 
 
@@ -159,7 +229,7 @@ def production_prompt(project: Path, blocks: list[str], remaining: list[str], ro
 
 Model/effort: {route.get('model') or 'user default'} / {route.get('reasoning_effort') or 'user default'}.
 Project: {project}
-Handoff (session tab, scope, approvals): {handoff or 'none — use the bound tab in lanes/seedance/aside_binding.json'}
+Handoff (session page, scope, approvals): {handoff or 'none — use the bound ego page in lanes/seedance/browser_binding.json'}
 Blocks for THIS session, in order: {', '.join(blocks)}
 Left for the next session (do not start them): {', '.join(remaining) or 'none'}
 
@@ -184,11 +254,12 @@ def harvest_prompt(project: Path, jobs: list[str], route: dict) -> str:
 
 Project: {project}
 Generated jobs not yet downloaded: {', '.join(jobs)}
-Do NOT click Generate or attach anything. On the bound tab
-(`lanes/seedance/aside_binding.json`): if a job is still In queue / Generating after one
+Do NOT click Generate or attach anything. On the bound ego page
+(`lanes/seedance/browser_binding.json`): if a job is still In queue / Generating after one
 bounded wake (at most 10 minutes), stop there with status PARTIAL, reason_code IN_QUEUE — the
 producer loop checks again later without a session. For each settled job: download the
-matching output, ffprobe (≈15 s), ingest to `media/06_videos_candidates_영상후보/`, set the
+matching output with `ego_bridge.py download --selector <exact control> --dest <media/06_… path>`
+(never overwrites), ffprobe (≈15 s), ingest to `media/06_videos_candidates_영상후보/`, set the
 job's `downloaded: true`. Procedure: `~/.codex/skills/seedance-prompt-en/seedance-production.md`
 from "Post-Generate continuation gate" on (read only that part). Video QC is the next
 session (`seedance_qc`), not this one. Write the session result and end.
@@ -276,8 +347,16 @@ def user_gate(project: Path, status: dict) -> dict | None:
     return None
 
 
+def normalize_reason_code(code):
+    return REASON_CODE_ALIASES.get(code, code)
+
+
 def read_result(project: Path, lane: str) -> dict:
-    return _json(project / 'lanes' / lane / RESULT_NAME)
+    result = _json(project / 'lanes' / lane / RESULT_NAME)
+    if result.get('reason_code') in REASON_CODE_ALIASES:
+        result['reason_code_legacy'] = result['reason_code']
+        result['reason_code'] = normalize_reason_code(result['reason_code'])
+    return result
 
 
 def wait(project: Path, lane: str, pid_running, timeout_min: float = 10, poll_s: float = 15) -> dict:

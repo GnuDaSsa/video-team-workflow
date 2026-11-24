@@ -4,14 +4,14 @@ Use this document only for an attested package whose `provider_model` is exactly
 `Seedance 2.5` and whose `provider_skill` is `seedance25-prompt-en`. Production
 does not rewrite prompts.
 
-Read `../seedance-prompt-en/aside-operator.md` for the shared exact-session binding and transaction procedure.
+Read `../seedance-prompt-en/browser-operator.md` for the shared exact-session binding and transaction procedure.
 
 ## One visible operator
 
-- Use the one existing, logged-in Aside tab whose URL is the intended Runway
-  session. Bind that exact tab; do not open a second Runway session.
-- Do not route through Chrome, Safari, the Codex in-app browser, a connector,
-  an API-credit path, a background browser loop, or another agent.
+- Use the lane's own ego lite space, bound (`ego_bridge.py bind`) to the intended,
+  logged-in Runway session URL; do not open a second Runway session.
+- Do not route through Aside, Chrome, Safari, the Codex in-app browser, Computer Use,
+  a connector, an API-credit path, a background browser loop, or another agent.
 - Login, CAPTCHA, payment, account limit, or OS permission requires the exact
   user action and a blocked state. Do not work around it in another browser.
 
@@ -28,8 +28,10 @@ Call it through this skill's thin 2.5 policy adapter:
 ```
 
 The adapter changes only the required model from 2.0 to 2.5. Upload aliases,
-prompt paste, same-session recovery, queue state, and foreground waits still run
-inside the shared helper. If that shared helper is missing, stop with
+prompt paste, same-session recovery, queue state, foreground waits, `run-block`
+and `generate-once` still run inside the shared helper over the lane's ego lite
+binding (`runtime/scripts/ego_bridge.py`); new reference bytes go through
+`ego_bridge.py upload` (background, refuses bytes Runway already holds). If that shared helper is missing, stop with
 `BLOCKED_SHARED_SEEDANCE_HELPER_MISSING`; do not invent a second procedure.
 
 ## Preflight before every Generate
@@ -100,8 +102,10 @@ to 2.0 during recovery. Resume the same slot in the same session.
 
 ## Submit and queue
 
-- One Generate click is one block transaction. Confirm the matching visible
-  card before advancing.
+- One Generate click is one block transaction: `runway_ui_helper.py generate-once
+  --project <p> --block-id <B>` through this adapter (intent recorded before the
+  click; an uncertain click is reconciled on the board, never repeated). Confirm the
+  matching visible card, then `record-generate`, before advancing.
 - Do not assume 2.0 throughput merely because 2.5 is selected. Submit the next
   eligible package only while the visible board accepts it. Two distinct
   accepted cards are positive two-slot evidence; an exact capacity toast is
@@ -121,7 +125,8 @@ to 2.0 during recovery. Resume the same slot in the same session.
 
 For every completed card:
 
-1. Download the exact expected output from the same visible session.
+1. Download the exact expected output from the same bound session with
+   `ego_bridge.py download --selector <exact control> --dest <media/06_… path>`.
 2. Verify file existence and non-zero size.
 3. Run `ffprobe` and record duration, container, video codec, dimensions, frame
    rate, and audio stream presence.

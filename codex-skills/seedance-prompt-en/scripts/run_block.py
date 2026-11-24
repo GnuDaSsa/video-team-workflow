@@ -5,7 +5,7 @@ Production is copy-paste: the shelf already fixes prompt, refs and settings.
 Doing it as 40-90 model-planned micro steps (each re-reading a huge context)
 made a 2-minute task take 10-75 minutes. This runs the proven DOM sequence
 deterministically and returns one JSON result. It never clicks Generate: the
-operator does that one click itself after reading `READY`. It stops, without
+operator then runs `generate-once` (one guarded click) after reading `READY`. It stops, without
 guessing, whenever a step needs the operator: a slot that must be uploaded
 through the native chooser, a setting it cannot set.
 
@@ -19,7 +19,6 @@ Phases (re-runnable with --start):
 """
 from __future__ import annotations
 
-import base64
 import datetime as dt
 import json
 from pathlib import Path
@@ -29,7 +28,11 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import aside_bridge  # noqa: E402
+# Browser transport (ego lite spaces) is owned by the runtime, shared by every browser lane.
+_RUNTIME_SCRIPTS = '/Users/gnudas/Documents/Codex/video-team-runtime/runtime/scripts'
+if _RUNTIME_SCRIPTS not in sys.path:
+    sys.path.append(_RUNTIME_SCRIPTS)
+import ego_bridge  # noqa: E402
 
 HELPER = Path(__file__).resolve().parent / 'runway_ui_helper.py'
 HELPER_20 = HELPER
@@ -51,27 +54,48 @@ def _now() -> str:
 
 
 class Page:
-    """Bound-tab DOM (evaluate) and Playwright (locator) calls; identity re-checked each call."""
+    """Bound ego-space page: DOM evaluate (<=15 s), Node-side waits and ego Page API actions.
+    Space, page label and session identity are re-checked on every call (ego_bridge)."""
 
     def __init__(self, binding_path: Path):
         self.binding_path = binding_path
-        self.binding = json.loads(binding_path.read_text(encoding='utf-8'))
+        try:
+            _path, self.binding = ego_bridge.load_binding(binding_path)
+        except ego_bridge.BridgeError as exc:
+            raise Stop(str(exc).split(':')[0], str(exc), 'rebind: ego_bridge.py bind --project <p> --lane seedance '
+                       '--session-url <same session URL> --open')
+
+    @staticmethod
+    def _stop_if_held(error: str) -> None:
+        # Another lane (up to 3 run at once) saw a Runway warning: every lane stops here.
+        if str(error).startswith('PROVIDER_HOLD'):
+            raise Stop('PROVIDER_HOLD', str(error), 'touch nothing; ask the user (hold --clear after their confirmation)')
 
     def js(self, code: str):
-        rc, out, err = aside_bridge.browser_js(code, self.binding_path)
+        rc, out, err = ego_bridge.browser_js(code, self.binding_path)
         if rc:
-            raise Stop('ASIDE_DOM_CALL_FAILED', err, 'recovery-record ASIDE_CONTROL_UNAVAILABLE')
+            self._stop_if_held(err)
+            raise Stop('BROWSER_DOM_CALL_FAILED', err, 'recovery-record BROWSER_CONTROL_UNAVAILABLE')
         try:
             return json.loads(out)
         except (TypeError, ValueError):
             return out
 
-    def act(self, body: str):
-        script = aside_bridge.binding_script(self.binding, 'await (async()=>{' + body + '})()')
+    def wait(self, condition: str, timeout_ms: int = 8000):
+        """Poll a JS function body from Node (ego caps one evaluate at 15 s)."""
         try:
-            return aside_bridge.repl(script, self.binding.get('account'))
-        except ValueError as exc:
-            raise Stop('ASIDE_ACTION_FAILED', str(exc), 'recovery-record ASIDE_CONTROL_UNAVAILABLE')
+            return ego_bridge.wait_js(condition, timeout_ms, self.binding_path)
+        except ego_bridge.BridgeError as exc:
+            self._stop_if_held(str(exc))
+            raise Stop('BROWSER_DOM_CALL_FAILED', str(exc), 'recovery-record BROWSER_CONTROL_UNAVAILABLE')
+
+    def act(self, body: str):
+        """ego Page API code (`page`, `task` in scope; no Playwright locators)."""
+        try:
+            return ego_bridge.act(body, self.binding_path)
+        except ego_bridge.BridgeError as exc:
+            self._stop_if_held(str(exc))
+            raise Stop('BROWSER_ACTION_FAILED', str(exc), 'recovery-record BROWSER_CONTROL_UNAVAILABLE')
 
 
 STATE_JS = r"""(() => {
@@ -155,20 +179,21 @@ def phase_attach(ctx: dict, page: Page, log: list, from_slot: int = 1) -> None:
 
 
 def _upload_next(file_path: Path, index: int) -> str:
-    return (f'upload {file_path.name} into Image{index} via the native chooser (aside-operator.md), verify it, '
+    return (f'ego_bridge.py upload --binding <lanes/seedance/browser_binding.json> --file {file_path} --block <B> '
+            f'(background, browser-operator.md), verify Image{index} enlarged, '
             f'record-runway-attach --path {file_path} --name {file_path.name} --how uploaded, '
             f'then run-block --start attach --from-slot {index + 1}')
 
 
 def _select_from_uploads(ctx: dict, page: Page, slot: dict, index: int, file_path: Path, log: list) -> None:
     import runway_ui_helper as h
-    opened = page.js(_wait_js(
+    opened = page.wait(
         'if(document.querySelector(\'%s\'))return "open";'
         # 2026-11-13: Runway added an "Input mode" radio tab also labelled "Reference"; prefer the
         # add-reference slot, and never count role=radio tabs as the opener.
         'const t=[...document.querySelectorAll(\'button[data-tour-target="tool-add-reference"]\')].filter(e=>e.getClientRects().length);'
         'const b=t.length?t:[...document.querySelectorAll("button")].filter(e=>e.getClientRects().length&&e.getAttribute("role")!=="radio"&&e.innerText.trim()==="Reference");'
-        'if(b.length>=1&&!window.__rbOpen){window.__rbOpen=1;b[0].click();}return null;' % SELECTOR, 8000))
+        'if(b.length>=1&&!window.__rbOpen){window.__rbOpen=1;b[0].click();}return null;' % SELECTOR, 8000)
     page.js('(()=>{window.__rbOpen=0;return true})()')
     if opened != 'open':
         raise Stop('ASSET_SELECTOR_NOT_OPENED', {'slot': slot['reference_token']})
@@ -180,14 +205,15 @@ def _select_from_uploads(ctx: dict, page: Page, slot: dict, index: int, file_pat
                 '.filter(e=>e.innerText.trim()===%s);if(b.length!==1)throw Error("FILTER_PILL");'
                 'b[0].click();return true})()' % (SELECTOR, json.dumps(pill)))
         # 2026-11-13: the search box can render a beat after the dialog/pill switch.
-        if page.js(_wait_js('return document.querySelector(\'%s input[type=search]\')?"ok":null;' % SELECTOR, 8000)) != 'ok':
+        if page.wait('return document.querySelector(\'%s input[type=search]\')?"ok":null;' % SELECTOR, 8000) != 'ok':
             raise Stop('ASSET_SEARCH_NOT_RENDERED', {'slot': slot['reference_token'], 'pill': pill})
-        page.act('const i=page.locator(%s);await i.fill(%s);await i.press("Enter");return true;'
-                 % (json.dumps(SELECTOR + ' input[type=search]'), json.dumps(name)))
-        count = page.js(_wait_js(
+        page.act('await page.fill(%s,%s);await page.press(%s,"Enter");return true;'
+                 % (json.dumps(SELECTOR + ' input[type=search]'), json.dumps(name),
+                    json.dumps(SELECTOR + ' input[type=search]')))
+        count = page.wait(
             'const d=document.querySelector(\'%s\');if(!d)return null;'
             'const n=[...d.querySelectorAll("[role=button]")].filter(e=>e.innerText.split("\\n").some(l=>l.trim()===%s)).length;'
-            'return n?n:null;' % (SELECTOR, json.dumps(name)), 6000)) or 0
+            'return n?n:null;' % (SELECTOR, json.dumps(name)), 6000) or 0
         if not count:
             h.record_runway_attach(slot['sha256'], name, 'missing', project=str(ctx['project']),
                                    block_id=ctx['block'], asset_id=slot['asset_id'])
@@ -201,12 +227,11 @@ def _select_from_uploads(ctx: dict, page: Page, slot: dict, index: int, file_pat
                        f'then run-block --start attach --from-slot {index + 1}')
         # 2026-11-13: the row can still be moving while thumbnails load ("No valid clickable point").
         # Retry the real double-click after a settle wait, then fall back to a DOM dblclick event.
-        row_js = json.dumps(SELECTOR + ' [role=button]')
         for attempt in range(3):
             try:
                 time.sleep(0.6 + 0.9 * attempt)
-                page.act('const r=page.locator(%s).filter({hasText:%s}).first();await r.dblclick();return true;'
-                         % (row_js, json.dumps(name)))
+                page.act('await page.dblclick(%s,{label:"select exact upload row"});return true;'
+                         % json.dumps(SELECTOR + ' [role=button]:has-text(%s) >> nth=0' % json.dumps(name)))
                 break
             except Stop:
                 if attempt < 2:
@@ -216,8 +241,8 @@ def _select_from_uploads(ctx: dict, page: Page, slot: dict, index: int, file_pat
                         'r.dispatchEvent(new MouseEvent("dblclick",{bubbles:true,cancelable:true,view:window}));return true})()'
                         % (SELECTOR, json.dumps(name)))
                 log.append({'step': 'dom_dblclick_fallback', 'slot': slot['reference_token'], 'name': name})
-        landed = page.js(_wait_js(
-            'return document.querySelector(\'button[aria-label="View Image %d larger"]\')?"ok":null;' % index, 20000))
+        landed = page.wait(
+            'return document.querySelector(\'button[aria-label="View Image %d larger"]\')?"ok":null;' % index, 20000)
         if landed != 'ok':
             raise Stop('SLOT_NOT_FILLED_AFTER_SELECT', {'slot': slot['reference_token'], 'name': name})
         _verify_slot(page, index, file_path, slot, log)
@@ -243,15 +268,13 @@ def _verify_slot(page: Page, index: int, file_path: Path, slot: dict, log: list)
         'if(!im&&Date.now()-t0>4000)im=[...document.images].filter(ok).sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0];if(im)break;await new Promise(r=>setTimeout(r,250));}'
         'return im?{w:im.naturalWidth,h:im.naturalHeight}:null;})()' % index)
     shot = f'rb_{re.sub(r"[^A-Za-z0-9_-]", "_", slot.get("block", ""))}{slot["reference_token"]}_{int(time.time())}.png'
-    # The Aside REPL session folder is deleted when the call ends, so a path screenshot vanishes
-    # (11-14: every enlarged_screenshot was null and the lane refused to Generate). Return the bytes instead.
+    # ego writes the PNG straight to an absolute path (the Aside REPL folder vanished, 11-14).
     try:
-        b64 = page.act('const x=await page.screenshot({type:"jpeg",quality:60});return x.toString("base64");')
         out_dir = Path.home() / 'RunwayUpload' / '_enlarged'
         out_dir.mkdir(parents=True, exist_ok=True)
-        dest = out_dir / shot.replace('.png', '.jpg')
-        dest.write_bytes(base64.b64decode(b64))
-        screenshot = str(dest)
+        screenshot = page.act('return await page.screenshot({path:%s});' % json.dumps(str(out_dir / shot)))
+        if not screenshot or not Path(screenshot).is_file():
+            screenshot = None
     except (Stop, ValueError, TypeError):
         screenshot = None
     page.js('(()=>{const c=[...document.querySelectorAll(\'button[aria-label="Close"]\')]'
@@ -346,8 +369,8 @@ def phase_settings(ctx: dict, page: Page, log: list) -> None:
     if 'duration' in diff:
         page.js('(()=>{const b=document.querySelector(\'button[aria-label="Duration"]\');'
                 'if(!b)throw Error("DURATION");b.click();return true})()')
-        page.act('const i=page.locator(\'input[aria-label="Duration in seconds"]\');await i.fill(%s);'
-                 'await i.press("Enter");await page.keyboard.press("Escape");return true;'
+        page.act('const s=\'input[aria-label="Duration in seconds"]\';await page.fill(s,%s);'
+                 'await page.press(s,"Enter");await page.keyboard.press("Escape");return true;'
                  % json.dumps(str(int(ctx['settings']['duration_sec']))))
         log.append({'step': 'set_duration', 'value': want['duration']})
         diff = settings_diff(page.js(STATE_JS), want)
@@ -364,8 +387,8 @@ def clear_stale_prompt(page: Page, log: list) -> None:
     before = page.js(read)
     if not before or before < 0:
         return
-    # 2026-11-13: keystrokes are lost when the Aside window is not frontmost; delete through a
-    # Lexical beforeinput event on a full selection (no keystrokes), keyboard only as fallback.
+    # Delete through a Lexical beforeinput event on a full selection first; ego page keyboard
+    # input (no window focus needed) is the fallback.
     page.js("(()=>{const e=[...document.querySelectorAll('[contenteditable][data-lexical-editor]')]"
             ".filter(x=>x.getClientRects().length)[0];e.focus();const r=document.createRange();"
             "r.selectNodeContents(e);const s=window.getSelection();s.removeAllRanges();s.addRange(r);"
@@ -379,8 +402,8 @@ def clear_stale_prompt(page: Page, log: list) -> None:
     if after:
         # 2026-11-13: a DOM range selection no longer reaches Lexical; use a real click + Cmd+A.
         for _ in range(2):
-            page.act("const e=page.locator('[contenteditable][data-lexical-editor]').first();await e.click();"
-                     "await page.keyboard.press('Meta+A');await page.keyboard.press('Backspace');return true;")
+            page.act("await page.click('[contenteditable][data-lexical-editor] >> nth=0',{label:'focus prompt editor'});"
+                     "await page.keyboard.press('ControlOrMeta+A');await page.keyboard.press('Backspace');return true;")
             time.sleep(0.4)
             after = page.js(read)
             if not after:
@@ -460,9 +483,13 @@ def load_context(project: Path, block: str) -> dict:
     errors = preprod.verify_shelf(project, block)
     if errors:
         raise Stop('SHELF_VERIFY_FAILED', errors, 'return to P4; never edit a released prompt')
-    binding = project / 'lanes/seedance/aside_binding.json'
+    try:
+        binding = ego_bridge.default_binding(project, 'seedance')
+    except ego_bridge.BridgeError as exc:
+        raise Stop('BROWSER_REBIND_REQUIRED', str(exc), str(exc).split(': ', 1)[-1])
     if not binding.is_file():
-        raise Stop('ASIDE_BINDING_REQUIRED', str(binding), 'bind this project to its own Runway session tab')
+        raise Stop('BROWSER_BINDING_REQUIRED', str(binding),
+                   'ego_bridge.py bind --project <p> --lane seedance --session-url <exact Runway session URL> --open')
     pack = json.loads((shelf / 'pack.json').read_text(encoding='utf-8'))
     settings = json.loads((shelf / 'settings.json').read_text(encoding='utf-8'))
     global HELPER
@@ -511,8 +538,8 @@ def run(project: Path, block: str, *, start: str = 'attach', from_slot: int = 1)
                                   'confirms the matching card, then the next block')
     except Stop as stop:
         result.update(ok=False, outcome='STOPPED', stop=stop.code, detail=stop.detail, next_action=stop.next_action)
-        if stop.code == 'ACCOUNT_WARNING':
-            result['reason_code'] = 'ACCOUNT_WARNING'
+        if stop.code in ('ACCOUNT_WARNING', 'PROVIDER_HOLD'):
+            result['reason_code'] = stop.code
     result['steps'] = log
     result['seconds'] = round(time.monotonic() - t0, 1)
     try:
@@ -522,6 +549,130 @@ def run(project: Path, block: str, *, start: str = 'attach', from_slot: int = 1)
             handle.write(json.dumps(result, ensure_ascii=False, default=str) + '\n')
     except OSError:
         pass
+    return result
+
+
+GENERATE_INTENTS_REL = Path('lanes/seedance/generate_intents.jsonl')
+READY_MAX_AGE_SECONDS = 30 * 60
+
+
+def _jsonl(path: Path) -> list[dict]:
+    rows = []
+    if path.is_file():
+        for line in path.read_text(encoding='utf-8').splitlines():
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                continue
+    return rows
+
+
+def _append_intent(project: Path, row: dict) -> None:
+    import os
+    path = project / GENERATE_INTENTS_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a', encoding='utf-8') as handle:
+        handle.write(json.dumps(row, ensure_ascii=False) + '\n')
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _parse_time(value: str) -> dt.datetime | None:
+    try:
+        when = dt.datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.astimezone()
+
+
+def generate_gate(project: Path, block: str, *, after_no_card: bool = False) -> list[str]:
+    """Pure exactly-once checks (no browser). Empty list = a click may be attempted."""
+    import runway_ui_helper as h
+    project = Path(project).expanduser().resolve()
+    errors = []
+    if h.read_provider_hold() is not None:
+        return ['PROVIDER_HOLD']
+    runs = [r for r in _jsonl(project / 'lanes/seedance/run_block/runs.jsonl') if r.get('block') == block]
+    last = runs[-1] if runs else {}
+    started = _parse_time(last.get('started_at', '')) if last else None
+    if last.get('outcome') != 'READY':
+        errors.append('RUN_BLOCK_NOT_READY')
+    elif not started or (dt.datetime.now().astimezone() - started).total_seconds() > READY_MAX_AGE_SECONDS:
+        errors.append('RUN_BLOCK_READY_STALE')
+    jobs = [j for j in json.loads((project / 'state.json').read_text(encoding='utf-8')).get('provider_jobs', [])
+            if str(j.get('block_id')) == block] if (project / 'state.json').is_file() else []
+    if any(not j.get('downloaded') for j in jobs):
+        errors.append('GENERATE_JOB_ALREADY_ACTIVE')
+    intents = [i for i in _jsonl(project / GENERATE_INTENTS_REL) if i.get('block') == block]
+    if intents:
+        last_intent = _parse_time(intents[-1].get('ts', ''))
+        resolved = any((_parse_time(j.get('clicked_at') or '') or dt.datetime.min.replace(tzinfo=dt.timezone.utc))
+                       >= (last_intent or dt.datetime.max.replace(tzinfo=dt.timezone.utc)) for j in jobs)
+        if not resolved:
+            stale = [e for e in _jsonl(project / 'lanes/seedance/recovery_events.jsonl')
+                     if e.get('block_id') == block and e.get('incident') == 'RUNWAY_UI_STALE'
+                     and (_parse_time(e.get('recorded_at') or e.get('ts') or '') or
+                          dt.datetime.min.replace(tzinfo=dt.timezone.utc)) >= (last_intent or
+                          dt.datetime.max.replace(tzinfo=dt.timezone.utc))]
+            if not (after_no_card and stale):
+                errors.append('GENERATE_PRIOR_CLICK_UNRESOLVED')
+    return errors
+
+
+def generate_once(project: Path, block: str, *, dry_run: bool = False, after_no_card: bool = False) -> dict:
+    """The single Generate click of one READY block, through the bound ego page.
+
+    Gates: no PROVIDER_HOLD, latest run-block for the block is READY (<30 min), no active job,
+    no unresolved earlier click (an intent row is written and fsynced BEFORE the click), no
+    visible warning, and a fresh eight-check preflight with exactly one enabled Generate.
+    ``--dry-run`` runs every gate and resolves the button without clicking.
+    """
+    project = Path(project).expanduser().resolve()
+    result = {'block': block, 'started_at': _now(), 'dry_run': dry_run}
+    try:
+        errors = generate_gate(project, block, after_no_card=after_no_card)
+        if 'PROVIDER_HOLD' in errors:
+            raise Stop('PROVIDER_HOLD', errors, 'touch nothing; ask the user (hold --clear after their confirmation)')
+        if errors:
+            raise Stop('GENERATE_GATE_CLOSED', errors,
+                       'GENERATE_PRIOR_CLICK_UNRESOLVED → read the board: matching card → record-generate; '
+                       'no card → recovery-record --incident RUNWAY_UI_STALE, then generate-once --after-no-card')
+        ctx = load_context(project, block)
+        page = Page(ctx['binding_path'])
+        scan_for_warning(ctx, page, 'generate-once (before click)')
+        state = page.js(STATE_JS)
+        fail = preflight_errors(state, expected_settings(ctx['settings']),
+                                ctx['prompt_path'].read_text(encoding='utf-8'), len(ctx['refs']))
+        if fail:
+            raise Stop('PREFLIGHT_FAILED', fail, 'run-block --start preflight')
+        nonce = 'vtgen' + str(int(time.time() * 1000))
+        marked = page.js("(()=>{const g=[...document.querySelectorAll('button')].filter(e=>e.getClientRects().length"
+                         "&&e.innerText.trim()==='Generate'&&!e.disabled&&e.getAttribute('aria-disabled')!=='true');"
+                         "if(g.length!==1)return g.length;g[0].setAttribute('data-vt-generate',%s);return 'marked'})()"
+                         % json.dumps(nonce))
+        if marked != 'marked':
+            raise Stop('GENERATE_NOT_UNIQUE', {'enabled_generate_buttons': marked})
+        if dry_run:
+            page.js("(()=>{document.querySelectorAll('[data-vt-generate]').forEach(e=>e.removeAttribute('data-vt-generate'));return true})()")
+            result.update(ok=True, outcome='GENERATE_READY_DRY_RUN', next_action='no click was made')
+            return result
+        pack = json.loads(ctx['pack_path'].read_text(encoding='utf-8'))
+        _append_intent(project, {'ts': _now(), 'block': block, 'state': 'CLICKING',
+                                 'prompt_sha256': pack.get('prompt_sha256')})
+        try:
+            page.act('await page.click(%s,{label:"Generate once"});return true;'
+                     % json.dumps('[data-vt-generate="%s"]' % nonce))
+        except Stop as stop:
+            _append_intent(project, {'ts': _now(), 'block': block, 'state': 'UNCERTAIN', 'error': str(stop.detail)[:300]})
+            raise Stop('GENERATE_CLICK_UNCERTAIN', stop.detail,
+                       'do NOT click again: read the board; card → record-generate, none → recovery-record RUNWAY_UI_STALE')
+        _append_intent(project, {'ts': _now(), 'block': block, 'state': 'CLICKED'})
+        result.update(ok=True, outcome='CLICKED', clicked_at=_now(),
+                      next_action='confirm the matching new card, then record-generate --state IN_QUEUE|GENERATING')
+    except Stop as stop:
+        result.update(ok=False, outcome='STOPPED', stop=stop.code, detail=stop.detail, next_action=stop.next_action)
+        if stop.code in ('ACCOUNT_WARNING', 'PROVIDER_HOLD'):
+            result['reason_code'] = stop.code
     return result
 
 

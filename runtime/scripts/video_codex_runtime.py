@@ -381,7 +381,7 @@ def seedance_phase(project: Path, requested: str = 'auto') -> str:
 
 
 def image_phase(project: Path, requested: str = 'auto') -> str | None:
-    """Image lanes: `production` (GUI route, reaches Aside/Runway) once every P3 prompt exists and
+    """Image lanes: `production` (GUI route, reaches ego lite/Runway) once every P3 prompt exists and
     images are not locked; `None` (authoring route) while prompts are still being written."""
     if requested == 'production':
         return 'production'
@@ -426,7 +426,7 @@ def _seedance_phase_contract(project: Path, phase: str, route: dict) -> str:
 
 - This foreground owner is `{route['model'] or 'inherit_session'}` with `{route['reasoning_effort'] or 'session-selected'}` reasoning.
 - Author, validate, and attest the complete eligible Seedance prompt shelf. Do not open or
-  control Aside/Runway, do not invoke Computer Use, and do not click Generate.
+  control ego lite/Runway (or any browser), do not invoke Computer Use, and do not click Generate.
 - When at least one package has a current `ATTESTED` receipt, finish with
   `status=READY_FOR_PRODUCTION`, `phase=prompting_complete`, and list the attestation paths in
   `{project / 'lanes' / 'seedance' / 'prompting_handoff.json'}`.
@@ -438,11 +438,14 @@ def _seedance_phase_contract(project: Path, phase: str, route: dict) -> str:
 - This foreground owner is `{route['model'] or 'inherit_session'}` with `{route['reasoning_effort'] or 'session-selected'}` reasoning.
 - Use only current `ATTESTED` prompt packages. Do not rewrite, improve, or silently replace a
   prompt; return to the same owner's prompting step when a creative revision is required.
-- Aside is the sole visible Runway owner. Bind the exact existing Runway tab with deterministic
-  `aside repl` (`listBrowserTabs()` -> exact targetId -> `attachBrowserTab(targetId)`). Never
-  open a new Runway tab or use Chrome, Safari, in-app browser, connector, or API.{_new_tab_recovery_exception(project)}
-- Use the same session-selected owner for permitted native Computer Use/file chooser steps. Keep one owner
-  tool at a time on the same Aside tab; no second browser loop or nested browser agent.
+- ego lite is the sole Runway owner. Bind this lane's own ego space page to the exact Runway
+  session with `python3 {lane_sessions.BROWSER_BRIDGE} bind --project {project} --lane seedance
+  --session-url <exact URL> [--open]` (space `vt-<project dir>-seedance`; every call re-checks space,
+  page label and sessionId). Never use Aside, Chrome, Safari, in-app browser, connector, or API, and
+  never touch the user's own ego space.{_new_tab_recovery_exception(project)}
+- No Computer Use, osascript or native file chooser: uploads are `ego_bridge.py upload` (background
+  setInputFiles), Generate is `runway_ui_helper.py generate-once`. One owner on the bound page:
+  no second browser loop or nested browser agent.
 - Follow the canonical Seedance production skill for recovery, exactly-once Generate, queue
   continuation, download, ffprobe, registry ingest, and evidence.
 """
@@ -457,7 +460,7 @@ def _new_tab_recovery_exception(project: Path) -> str:
     url = (state.get('checkpoint') or {}).get('session_url') or ''
     return (
         f"\n- Recovery exception (user: \"{answer['quote']}\", {answer.get('evidence', '')}): the bound tab is"
-        f"\n  unresponsive, so open exactly one visible new Aside tab at the recorded session URL {url}."
+        f"\n  unresponsive, so open exactly one new page in this lane's ego space at the recorded session URL {url}."
         "\n  It is the same Runway session, not a new one; never re-Generate accepted cards."
     )
 
@@ -592,7 +595,7 @@ def dispatch_lock():
 
 
 def owner_resource(lane: str, phase: str | None, route_key: str | None = None) -> str:
-    """'browser' lanes drive Aside/Runway/Suno; 'local' lanes only read and write files.
+    """'browser' lanes drive ego lite (Runway/Suno/Flow); 'local' lanes only read and write files.
     Unknown counts as browser: a misread owner must never let a second browser lane start."""
     key = route_key
     if not key:
@@ -625,7 +628,7 @@ def _dispatch(args) -> None:
     skipped = []
     for lane in lanes:
         # Image generation needs the GUI route (full access): the workspace-write authoring
-        # route cannot reach the Aside daemon, so `auto` picks production once prompts exist.
+        # route cannot reach ego lite, so `auto` picks production once prompts exist.
         phase = lane_phase(project, lane, getattr(args, 'phase', 'auto'))
         route = model_routing.resolve(lane, phase)
         approval_token = f'{lane}:{phase or "lane"}'
@@ -646,16 +649,21 @@ def _dispatch(args) -> None:
                              + json.dumps(lane_sessions.hold_active(), ensure_ascii=False)
                              + ' — the user handles it on screen, then `video-codex-runtime hold --clear '
                                '--approval-quote "<user words>"`')
-        # Machine-wide: at most one browser lane (one Aside/Runway owner) plus one local lane
-        # (QC, planning, prompting). Two sessions total keeps the 16GB Mac responsive (6 froze it
-        # on 2026-10-24); a music lane of another project no longer stalls Seedance QC for hours.
+        stack_problem = lane_sessions.browser_stack_problem(route['route_key'])
+        if stack_problem:
+            raise SystemExit(stack_problem)
+        # Machine-wide caps (owner 2026-11-24): up to BROWSER_LANE_CAP browser lanes, each in its own
+        # ego lite space, plus LOCAL_LANE_CAP local lane (QC, planning, prompting). Six sessions froze
+        # the 16GB Mac on 2026-10-24, so the total stays bounded. Same project + same lane is one.
         owners = [dict(o, project=str(p)) for p in project_dirs() for o in active_lane_owners(p)]
-        clash = [o for o in owners if owner_resource(o['lane'], o.get('phase'), o.get('route_key')) == resource
-                 or (o['lane'] == lane and o['project'] == str(project))]
-        if clash:
+        cap = lane_sessions.BROWSER_LANE_CAP if resource == 'browser' else lane_sessions.LOCAL_LANE_CAP
+        same_lane = [o for o in owners if o['lane'] == lane and o['project'] == str(project)]
+        same_kind = [o for o in owners if owner_resource(o['lane'], o.get('phase'), o.get('route_key')) == resource]
+        if same_lane or len(same_kind) >= cap:
             raise SystemExit(
-                f'SEQUENTIAL_OWNER_EXISTS: a {resource} lane owner is still running (one browser lane + '
-                'one local lane may run together): ' + json.dumps(clash, ensure_ascii=False))
+                f'SEQUENTIAL_OWNER_EXISTS: {"this project lane is already running" if same_lane else f"{len(same_kind)} {resource} lane owner(s) running"} '
+                f'(caps: {lane_sessions.BROWSER_LANE_CAP} browser + {lane_sessions.LOCAL_LANE_CAP} local lane): '
+                + json.dumps(same_lane or same_kind, ensure_ascii=False))
         # Hard dispatch gates: single source of truth lives in lane_gates.gate_check
         # so `dispatch`, `gate`, `next`, and lanes doing manual work all apply the
         # SAME judgment. Rail: Director -> Music -> Planner -> Image -> Image QC ->
@@ -691,10 +699,15 @@ def _dispatch(args) -> None:
         if lane == 'seedance' and phase == 'production' and preprod.is_preprod_project(project):
             slots = getattr(args, 'slots', None) or lane_sessions.provider_slots(
                 project, preprod.generation(project)['model'])
+            busy_elsewhere = lane_sessions.account_busy_elsewhere(project, project_dirs())
             batch, remaining = lane_sessions.production_batch(
-                project, preprod.released_blocks(project), getattr(args, 'blocks', None), slots=slots)
+                project, preprod.released_blocks(project), getattr(args, 'blocks', None), slots=slots,
+                busy_elsewhere=len(busy_elsewhere))
             if not batch:
                 harvest = lane_sessions.undownloaded_jobs(project)
+                if not harvest and remaining and busy_elsewhere:
+                    raise SystemExit('ACCOUNT_SLOTS_BUSY: the shared Runway account slots are held by other '
+                                     'projects: ' + ', '.join(busy_elsewhere))
                 if not harvest:
                     raise SystemExit('SEEDANCE_NOTHING_LEFT: every released block is generated and downloaded; '
                                      'dispatch seedance_qc')
@@ -890,6 +903,10 @@ def produce(args) -> None:
                 say('browser_owner_busy_wait', seconds=args.owner_wait_sec)
                 not_before = _now() + dt.timedelta(seconds=args.owner_wait_sec)
                 continue
+            if 'ACCOUNT_SLOTS_BUSY' in text:  # another project's job holds the shared account slot
+                say('account_slot_busy_wait', minutes=recheck, tail=text.strip()[-200:])
+                not_before = _now() + dt.timedelta(minutes=recheck)
+                continue
             if 'PROVIDER_HOLD' in text:
                 finish('PROVIDER_HOLD', hold=lane_sessions.hold_active())
             finish('DISPATCH_REFUSED', tail=text.strip()[-600:])
@@ -910,7 +927,7 @@ def produce(args) -> None:
         if res.get('running'):
             finish('SESSION_TIMEOUT', pid=res.get('pid'), minutes=args.session_timeout_min)
         result = res.get('result') or {}
-        status, code = result.get('status'), result.get('reason_code')
+        status, code = result.get('status'), lane_sessions.normalize_reason_code(result.get('reason_code'))
         summary = str(result.get('summary') or res.get('last_message_tail') or '')
         # "경고 없음" / "no warning" must not trip the hold
         scan = re.sub(r'(no|without)\s+(warning|captcha)|(경고|warning|captcha)[^.\n]{0,8}?(없|안 ?보|미표시|not|none)',
@@ -1047,7 +1064,7 @@ def workflow(args) -> None:
         'seedance_recovery': {
             'controller': '/Users/gnudas/.codex/skills/seedance-prompt-en/scripts/runway_ui_helper.py recovery-checkpoint|recovery-record|recovery-resolve',
             'runtime_helper_role': 'compatibility shim only; Seedance skill owns implementation',
-            'scope': 'same Aside tab, exact existing Runway session, exact block and slot',
+            'scope': 'same bound ego space page, exact existing Runway session, exact block and slot',
             'transport_failure_consumes_attachment_attempt': False,
             'premature_terminal_blocked_rejected': True,
             'queue_wake_reused_for_session_errors': False,
@@ -1335,7 +1352,7 @@ def main() -> None:
     p.add_argument('--lanes', nargs='+', required=True, help='exactly one lane for dispatch; multi-lane aliases are rejected')
     p.add_argument('--force', action='store_true', help='bypass eligible rail gates with a warning; v4 MEDIA_HARD_GATE is never bypassed')
     p.add_argument('--phase', choices=['auto', 'prompting', 'production'], default='auto',
-                   help='seedance and image_creator_*: auto picks production (GUI/Aside route) when prompts are ready')
+                   help='seedance and image_creator_*: auto picks production (GUI/ego lite route) when prompts are ready')
     p.add_argument('--approved-spawn',
                    help='exact current-conversation spawn approval token (not needed under a standing session-policy)')
     p.add_argument('--blocks', nargs='+', help='seedance production: released blocks for this session (default: next 4)')

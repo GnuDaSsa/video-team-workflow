@@ -189,12 +189,11 @@ expected settings (duration, audio, ratio); end frame; source paths.
 - A UI card, prompt text, local image or Generate click is not completion.
   Completion needs the exact downloaded path, size, duration, codec/container,
   scene ID, provider and QC verdict.
-- Aside CLI/repl binding to the exact existing Runway `targetId` is the primary
-  production control. A disabled Apple Events JavaScript toggle alone is not a
-  blocker. Only when Aside CLI binding and the permitted same-tab fallbacks
-  cannot operate the visible Reference selector may production use
-  `BLOCKED_ASIDE_CONTROL_UNAVAILABLE`; record the exact user action and
-  do not switch to Chrome, Safari, the in-app browser, or connector/API.
+- `ego_bridge.py` binding of the lane's own ego lite space to the exact Runway session is
+  the only production control. Only when that binding and the recovery ladder cannot operate
+  the visible Reference selector may production use `BLOCKED_BROWSER_CONTROL_UNAVAILABLE`
+  (legacy `BLOCKED_ASIDE_CONTROL_UNAVAILABLE`); record the exact user action and do not
+  switch to Aside, Chrome, Safari, the in-app browser, Computer Use, or connector/API.
 - An upload stalled at 100%: cancel only that upload, keep the rest of the
   deck, record it in lane `status.json` and `result.md`.
 - No duplicate Generate once the scene's accepted card is visible.

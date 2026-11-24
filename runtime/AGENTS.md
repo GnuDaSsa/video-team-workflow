@@ -22,12 +22,13 @@
 1. **디렉터 = 메인 스레드**(Claude Code 또는 Codex 대화). 사용자 대화·승인·진행 판단만 하고 레인 작업·로그·프롬프트·미디어를 직접 열지 않는다.
 2. 다음 레인은 `video-codex-runtime next --project <p>`의 `default_execution`을 따른다: `DISPATCH_LANE_SESSION`은 `commands[0]`(`dispatch` 후 `wait`)을 실행하고 `lanes/<lane>/session_result.json`만 읽는다. `ASK_USER`는 `show` 파일을 보여 주고 한 번 묻고 답을 `commands`로 기록한다. `LOCK_STAGE`는 그 명령으로 잠근다. `DIRECTOR_IN_MAIN_THREAD`는 P0/P1을 이 대화에서 진행한다.
 3. 각 레인은 새 Codex 세션에서 돈다. 상시 승인은 `session_policy.json`(runtime 루트)이다(레인 세션만 해당, 승인 게이트는 풀지 않음). 세션 안에서 다른 세션·agent·scheduler·watcher를 만들지 않는다. 백그라운드 daemon·cron·heartbeat·두 번째 브라우저 루프 금지. 상시 승인이 없으면 `--approved-spawn <lane>:<phase>`가 정확히 일치할 때만 실행된다.
-4. **동시 실행(머신 전체):** 브라우저 레인 1 + 로컬 레인 1. 브라우저 레인 = seedance production, music, flow, image_creator production. 로컬 레인 = planner, image_qc, seedance prompting, seedance_qc, package 등. 같은 프로젝트의 같은 레인은 하나. `--parallel-browserless`는 비활성이다. 이미지 생성 worker는 활성 Image Creator가 고정한 프롬프트를 1~3개 파일 생성 프로세스로 나눌 뿐이며(수정 금지, 4개 이상 `IMAGE_WORKER_CAP_EXCEEDED`) agent가 아니다.
-5. 결과가 `NEEDS_USER`면 그 질문을 사용자에게 하고 승인 인용을 기록한 뒤 같은 레인을 다시 dispatch한다. `session_result.json`의 `reason_code`: SUBMITTED, HARVESTED, SLOT_BUSY, IN_QUEUE, ACCOUNT_WARNING, PROMPT_CLEAR_FAILED, ASIDE_UNAVAILABLE, UI_STALE, ATTACH_FAILED, NEEDS_USER, OTHER.
-6. `wait`는 죽은 세션을 STOPPED/DEAD_NO_RESULT로 전이시키고 pid 재사용을 감지한다. 장부(`state.json`) 손상은 `LEDGER_CORRUPT`로 중단한다.
-7. 프로바이더 기본값은 Seedance다. Flow는 사용자가 명시할 때만, Grok I2V는 해당 프로젝트에서 명시할 때만이며 병렬 금지다.
-8. 사용자 요청마다 새 스킬이나 AGENTS 문서를 만들거나 늘리지 않는다. 규칙 변경은 기존 위치를 고친다(최신본만, 이력은 git).
-9. 프로젝트 폴더는 SSD `/Volumes/gnudas-ssd/video-team/projects/`, 편집물은 SSD `edits/<slug>/`(프로젝트 `media/` 밖), 규칙·`session_policy.json`은 로컬 runtime 루트다. `PROJECTS_SSD_NOT_MOUNTED`면 SSD 연결을 요청하고 로컬에 만들지 않는다.
+4. **브라우저 = ego lite 전용**(사용자 2026-11-23 "모든 브라우저 컨트롤 로직을 에고라이트로 바꾸자"). 브라우저 레인은 자기 Space `vt-<프로젝트 폴더>-<lane>`에서 `runtime/scripts/ego_bridge.py`로만 조종한다(바인딩 `lanes/<lane>/browser_binding.json`, 매 호출 Space·페이지·세션 재검증). Aside·Chrome·Safari·Computer Use·osascript·네이티브 파일 선택창 금지, 사용자 소유 Space는 건드리지 않는다. 업로드는 `ego_bridge.py upload`(백그라운드), Runway Seedance Generate는 `runway_ui_helper.py generate-once`, Suno/Flow/Seedream 생성 클릭은 `ego_bridge.py submit-once`뿐이다. 로그인·CAPTCHA·2FA는 `ego_bridge.py handoff` 후 NEEDS_USER. 2.0·2.5 제작 경로는 2026-11-24 ego로 이전 완료(`aside_bridge.py`는 거부 스텁); 라이브 Seedance 헬퍼가 ego_bridge를 쓰지 않게 되면 Runway 레인 dispatch는 `EGO_MIGRATION_INCOMPLETE`로 거부된다(안전장치). 구 `aside_binding.json`은 재사용하지 않고 같은 세션 URL로 다시 bind한다.
+5. **동시 실행(머신 전체):** 브라우저 레인 최대 3(owner 2026-11-24 "3개로", 레인마다 자기 ego Space·Runway 세션 하나) + 로컬 레인 1. 같은 Runway 계정을 함께 쓰므로 슬롯은 프로젝트를 넘어 계산하고(`ACCOUNT_SLOTS_BUSY`), 한 레인이라도 계정·자동화 경고를 보면 PROVIDER_HOLD로 모든 브라우저 레인이 다음 브라우저 동작에서 멈춘다. 업로드 시도 장부·Uploads 장부·세션 임대는 머신 전체 락으로 보호한다. 브라우저 레인 = seedance production, music, flow, image_creator production. 로컬 레인 = planner, image_qc, seedance prompting, seedance_qc, package 등. 같은 프로젝트의 같은 레인은 하나. `--parallel-browserless`는 비활성이다. 이미지 생성 worker는 활성 Image Creator가 고정한 프롬프트를 1~3개 파일 생성 프로세스로 나눌 뿐이며(수정 금지, 4개 이상 `IMAGE_WORKER_CAP_EXCEEDED`) agent가 아니다.
+6. 결과가 `NEEDS_USER`면 그 질문을 사용자에게 하고 승인 인용을 기록한 뒤 같은 레인을 다시 dispatch한다. `session_result.json`의 `reason_code`: SUBMITTED, HARVESTED, SLOT_BUSY, IN_QUEUE, ACCOUNT_WARNING, PROMPT_CLEAR_FAILED, BROWSER_UNAVAILABLE(ego lite 불가; 구 `ASIDE_UNAVAILABLE`은 읽을 때 이 코드로 바뀐다), UI_STALE, ATTACH_FAILED, NEEDS_USER, OTHER.
+7. `wait`는 죽은 세션을 STOPPED/DEAD_NO_RESULT로 전이시키고 pid 재사용을 감지한다. 장부(`state.json`) 손상은 `LEDGER_CORRUPT`로 중단한다.
+8. 프로바이더 기본값은 Seedance다. Flow는 사용자가 명시할 때만, Grok I2V는 해당 프로젝트에서 명시할 때만이며 병렬 금지다.
+9. 사용자 요청마다 새 스킬이나 AGENTS 문서를 만들거나 늘리지 않는다. 규칙 변경은 기존 위치를 고친다(최신본만, 이력은 git).
+10. 프로젝트 폴더는 SSD `/Volumes/gnudas-ssd/video-team/projects/`, 편집물은 SSD `edits/<slug>/`(프로젝트 `media/` 밖), 규칙·`session_policy.json`은 로컬 runtime 루트다. `PROJECTS_SSD_NOT_MOUNTED`면 SSD 연결을 요청하고 로컬에 만들지 않는다.
 
 ### 1.0s 새 프로젝트 시작 (매번 이 순서)
 
@@ -102,7 +103,7 @@ Image Creator가 `image-prompt` 스킬 구조로 **영어** 프롬프트를 쓴�
 
 - **표준 경로:** `video-codex-runtime produce --project <p> [--credits]`. 포그라운드 루프가 released 블록을 제출하고 수확한다. 디렉터는 이를 **백그라운드로 실행하고 종료코드만** 받는다: 0 완료/미릴리스, 2 NEEDS_USER·불명확한 경고 문구(화면 확인), 3 PROVIDER_HOLD, 4 연속 실패·세션 타임아웃·세션 유실(보드에서 제출 여부 확인 후 재개), 5 디스패치 거부(게이트 포함), 6 세션 상한(기본 30).
 - 한 세션이 맡는 블록 수는 produce가 슬롯 수로 정한다. 수확과 다음 블록 제출은 같은 세션에서 한다. 슬롯이 찬 동안에는 세션을 띄우지 않고, 클릭 후 첫 확인은 2.5 Unlimited 65분 / 2.0 70분 / 크레딧 6분, 이후 20분(크레딧 5분) 간격이다. 프로젝트별 `drive_seedance.sh`는 퇴역했다.
-- 제작 세션은 `production-card.md`만 읽고 블록마다 `runway_ui_helper.py run-block` 한 번 + Generate 한 번이다. `paste-prompt`는 릴리스·잠금된 선반만 받는다. 제작 중 이 문서·스킬 본문·헬퍼 소스를 다시 읽지 않는다. 큐 판정·재확인·다운로드·복구·exactly-once 제출은 선택된 버전 production 문서와 `aside-operator.md`가 소유한다. 새 Runway 참조는 먼저 올린 뒤 선택하며 이미 올린 바이트는 다시 올리지 않는다(Uploads에서 선택).
+- 제작 세션은 `production-card.md`만 읽고 블록마다 `runway_ui_helper.py run-block` 한 번 + `generate-once` 한 번이다. `paste-prompt`는 릴리스·잠금된 선반만 받는다. 제작 중 이 문서·스킬 본문·헬퍼 소스를 다시 읽지 않는다. 큐 판정·재확인·다운로드·복구·exactly-once 제출은 선택된 버전 production 문서와 `browser-operator.md`(ego lite)가 소유한다. 새 Runway 참조는 먼저 올린 뒤 선택하며 이미 올린 바이트는 다시 올리지 않는다(Uploads에서 선택).
 - 로그인·CAPTCHA·결제·권한·계정 제한은 자동 대기로 풀지 않는다. 정확한 사용자 행동을 적고 BLOCKED한다.
 - **머신 HOLD:** Runway 자동화/autoclicker/정지 경고가 보이면 헬퍼가 `/Users/gnudas/Documents/Codex/video-team-runtime/PROVIDER_HOLD.json`을 기록하고 모든 브라우저 레인 dispatch를 거부한다. 해제는 사용자가 화면에서 처리한 뒤 `video-codex-runtime hold --clear --approval-quote "<사용자 원문>"`만 가능하다. 경고 우회·탐지 회피 금지.
 

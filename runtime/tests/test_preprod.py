@@ -343,9 +343,10 @@ class PreprodPipelineTests(unittest.TestCase):
         slot = first['slots'][0]
         bundle_file = Path(first['bundle_dir']) / slot['alias_name']
         canonical = getattr(runway_ui_helper, '_canonical', runway_ui_helper)
+        import ego_bridge
         with mock.patch.dict(os.environ, {'RUNWAY_UPLOAD_ALIAS_ROOT': str(root)}), \
              mock.patch.object(canonical, 'UPLOAD_ALIAS_ROOT', root), \
-             mock.patch.object(canonical, 'run_verified', return_value=0) as run:
+             mock.patch.object(ego_bridge, 'run_node') as run:
             # Nothing in Runway yet: the native chooser may upload it.
             self.assertEqual(runway_ui_helper.upload_block_reason(bundle_file), '')
             runway_ui_helper.record_runway_attach(slot['sha256'], slot['alias_name'], 'uploaded',
@@ -354,8 +355,10 @@ class PreprodPipelineTests(unittest.TestCase):
             reason = runway_ui_helper.upload_block_reason(bundle_file)
             self.assertIn('UPLOAD_BLOCKED_ALREADY_IN_RUNWAY_UPLOADS', reason)
             self.assertIn(slot['alias_name'], reason)
-            with self.assertRaises(ValueError):
-                runway_ui_helper.cmd_picker_select(SimpleNamespace(path=str(bundle_file)))
+            # The ego background upload refuses the same bytes before any browser call.
+            binding = {'project': str(self.project), 'lane': 'seedance'}
+            with self.assertRaisesRegex(ValueError, 'UPLOAD_BLOCKED_ALREADY_IN_RUNWAY_UPLOADS'):
+                ego_bridge.upload_guard(bundle_file, binding)
             run.assert_not_called()
             # The next block (or a project holding a copy) is told to select, not upload.
             again = runway_ui_helper.prepare_upload_bundle(self.project, 'B01', shelf / 'pack.json', root)

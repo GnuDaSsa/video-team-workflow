@@ -664,7 +664,7 @@ def gate_check(project: Path, lane: str) -> tuple[bool, str]:
                 f'{recovery.get("required_user_action") or "exact user action is missing"}')
         if _seedance_recovery_needed(project):
             return True, (
-                'RESUME_SEEDANCE_RECOVERY: restore the exact same Aside/Runway transaction '
+                'RESUME_SEEDANCE_RECOVERY: restore the exact same ego lite/Runway transaction '
                 f'for {recovery.get("block_id")} and execute {recovery.get("next_action")}. '
                 'Do not create a new session or consume an attachment attempt for transport failure.')
         if _seedance_resume_needed(project):

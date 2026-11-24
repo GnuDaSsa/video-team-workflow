@@ -25,7 +25,7 @@ silently migrate a generic Seedance or 2.0 job to this skill.
 The current video-team runtime `AGENTS.md` continues to own rails, lane order,
 media registry, duration locks, safety, approvals, and spawn policy. This skill
 owns only the version-specific prompt and Runway production decisions. Keep one
-agent, one sequential lane, and one existing visible Aside Runway tab.
+agent, one sequential lane, and one bound Runway page in the lane's own ego lite space.
 
 Do not copy the 2.0 shared contract wholesale: it includes deliberate 2.0 model
 and queue assumptions. Reuse only the version-neutral creative adapters when
@@ -59,7 +59,7 @@ and provider-visible capabilities outrank those adapters.
 
 ## Isolation and completion
 
-- Prompting is local and non-GUI. It must not activate Aside, Runway, Computer
+- Prompting is local and non-GUI. It must not open ego lite, Runway, Computer
   Use, a browser loop, a scheduler, or another agent.
 - Production is the sole GUI owner and may not improvise a new prompt inside the
   composer.
@@ -76,4 +76,4 @@ and provider-visible capabilities outrank those adapters.
 - [Runway: Creating with Seedance 2.5](https://help.runwayml.com/hc/en-us/articles/53542207042323-Creating-with-Seedance-2-5)
 - [Runway: Seedance 2.5 prompt guide](https://runway.com/resources/seedance-2-5-prompt-guide)
 
-Shared compiler review and exact-session operations: `../seedance-prompt-en/prompt-review.md` and `../seedance-prompt-en/aside-operator.md`. These are version-neutral, not a second version branch.
+Shared compiler review and exact-session operations: `../seedance-prompt-en/prompt-review.md` and `../seedance-prompt-en/browser-operator.md`. These are version-neutral, not a second version branch.

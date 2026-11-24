@@ -1,10 +1,10 @@
 # Seedance 2.0 production branch
 
 Execute an already-authored, currently attested package. No prompt improvisation.
-Exact binding and stepwise operation live in `aside-operator.md`; read it first.
-Aside is the only browser owner surface. One logged-in Aside `app.runwayml.com`
-Generate board per project: bind the existing Generate board in Aside through
-`attachBrowserTab(targetId)`. Apple Events JavaScript is not required.
+Exact binding and stepwise operation live in `browser-operator.md`; read it first.
+ego lite is the only browser owner surface. One logged-in Runway Generate board per project
+in the lane's own ego space: `runtime/scripts/ego_bridge.py bind` the exact session URL.
+Apple Events, Computer Use and window focus are not used.
 
 ## Preflight — eight checks before every Generate
 
@@ -32,7 +32,7 @@ before advancing. A stale card, thumbnail or click is not submission evidence.
 ## Submission reconciliation and account cost evidence
 
 This section is the shared operational contract for Codex and the installed
-Aside video entry; their own prompt language, authoring and UI adapters remain
+ego lite browser lane; their own prompt language, authoring and UI adapters remain
 unchanged. Preserve the project's approved scope, mode, holds and creative locks.
 
 - Before actual use, verify the current account, visible model/mode and cost
@@ -73,18 +73,18 @@ hash, registered reference map/hash, verified slots and actual settings before
 ATTACH. Use `prepare-upload-bundle` (content-named `RW_<sha12>` clones in
 `~/RunwayUpload/<project>/<B>/`, with a per-slot `attach` step). Bytes Runway already
 holds are selected from Asset selector > Uploads (Runway generations: > Recents) by the ledger's names and never
-uploaded again; only `UPLOAD_NEW_VIA_NATIVE_CHOOSER` slots go through the visible
-Reference selector and the verified native chooser. Record every attach with
-`record-runway-attach` (`reused`/`uploaded`/`missing`). Details in `aside-operator.md`;
-never hidden file inputs.
+uploaded again; only `UPLOAD_NEW_VIA_NATIVE_CHOOSER` slots (name kept) are uploaded, in the
+background, with `ego_bridge.py upload` into the Asset selector's own file input (no OS
+chooser). Record every attach with `record-runway-attach` (`reused`/`uploaded`/`missing`).
+Details in `browser-operator.md`.
 In preprod projects run `preprod shelf-verify --block <B>` first and use only the
 shelf's `pack.json`, `settings.json` and `prompt.txt`.
 
 Upload transport failures (`FILE_PICKER_NOT_EXPOSED`, `NATIVE_CHOOSER_*`,
 `UPLOAD_CONTROL_TIMEOUT`) are path problems, never session problems: their
-rungs are `ESCAPE_CHOOSER_REOPEN_SAME_UPLOAD_TILE_ONCE` →
+rungs are `CLOSE_ASSET_SELECTOR_REOPEN_ONCE` →
 `REUSE_RUNWAY_UPLOADS_ENTRY_BY_EXACT_BUNDLE_NAME` →
-`PICKER_GO_TO_BUNDLE_FILE_PATH_THEN_SELECT`, capped at 3 per slot, then one exact
+`EGO_UPLOAD_BUNDLE_FILE_TO_ASSET_SELECTOR_INPUT`, capped at 3 per slot, then one exact
 user action. Do not refresh the session for them.
 
 Classify incidents once via `recovery-record` and execute only the returned

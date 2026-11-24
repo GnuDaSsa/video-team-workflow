@@ -33,11 +33,11 @@ Continue in this same conversation; the phase change is not a spawn. For each re
    thumbnail is verified, `record-runway-attach --path <file> --name <name> --how reused|uploaded`;
    a searched name with no row → `--how missing`.
 3. Settings from `settings.json`; `settings-verify` must pass (it also reads the visible duration/model).
-4. `paste-prompt --file preprod/04_shelf/<B>/prompt.txt --pack preprod/04_shelf/<B>/pack.json`, verify, Generate once.
+4. `paste-prompt --file preprod/04_shelf/<B>/prompt.txt --pack preprod/04_shelf/<B>/pack.json`, verify, then `runway_ui_helper.py generate-once --project <p> --block-id <B>` (the only Generate click).
 Never edit, shorten, translate or "improve" a released prompt during production. If it needs
 a change, go back to P4 (or P2 for composition changes), re-lock and get it released again.
 Attachment, recovery, exactly-once submit and queue handling are owned by the selected skill's
-production doc and `aside-operator.md`.
+production doc and `browser-operator.md` (ego lite; the lane's own space, `runtime/scripts/ego_bridge.py`).
 
 Download the matching output, verify bytes/duration/codec/resolution and ingest into
 `media/06_videos_candidates_영상후보/`; queue the registered asset for Seedance QC.

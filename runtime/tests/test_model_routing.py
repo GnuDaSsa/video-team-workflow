@@ -43,7 +43,7 @@ class ModelRoutingTests(unittest.TestCase):
         production = model_routing.resolve('seedance', 'production')
         self.assertIsNone(production['model'])
         self.assertIsNone(production['reasoning_effort'])
-        self.assertEqual(production['purpose'], 'aside_cli_and_computer_use')
+        self.assertEqual(production['purpose'], 'ego_browser_runway_production')
 
     def test_seedance_auto_phase_moves_only_after_ready_status(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -59,7 +59,7 @@ class ModelRoutingTests(unittest.TestCase):
                     encoding='utf-8')
                 self.assertEqual(video_codex_runtime.seedance_phase(project), 'production')
 
-    def test_make_prompt_enforces_aside_repl_and_no_auto_spawn(self) -> None:
+    def test_make_prompt_enforces_ego_bridge_and_no_auto_spawn(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             project = Path(td)
             old_templates = video_codex_runtime.TEMPLATES
@@ -73,8 +73,10 @@ class ModelRoutingTests(unittest.TestCase):
             finally:
                 video_codex_runtime.TEMPLATES = old_templates
             self.assertIn('inherit_session', prompt)
-            self.assertIn('aside repl', prompt)
-            self.assertIn('attachBrowserTab(targetId)', prompt)
+            self.assertIn('ego_bridge.py bind', prompt)
+            self.assertIn('generate-once', prompt)
+            self.assertNotIn('aside repl', prompt)
+            self.assertNotIn('attachBrowserTab', prompt)
             self.assertIn('no second browser loop', prompt)
             self.assertNotIn('Sol prompting', prompt)
 

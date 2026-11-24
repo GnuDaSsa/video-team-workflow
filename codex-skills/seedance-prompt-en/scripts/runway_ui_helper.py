@@ -5,12 +5,13 @@ Ownership lives with the global ``seedance-prompt-en`` skill, not with any one
 video-team runtime. A runtime may expose a thin compatibility shim, but must not
 fork or restate this implementation.
 
-Targets the one visible Aside tab that holds the Runway board. Aside is the
-only production browser owner; Chrome, Safari, the Codex in-app browser, and
+Targets the one bound page of the lane's own ego lite TaskSpace that holds the Runway
+board (runtime ``ego_bridge.py``; 2026-11-23 Aside → ego lite). ego lite is the only
+production browser owner; Chrome, Safari, Aside, the Codex in-app browser, and
 connector/API routes are not fallbacks. All JS goes through browser_js().
 
-Agents must NOT hand-roll osascript for clipboard/keystroke/picker work. DOM operations use the exact bound tab through Aside CLI.
-Only permitted native picker/key helpers use frontmost-verified AppleScript.
+Agents must NOT hand-roll osascript for clipboard/keystroke/picker work. There is no native
+file chooser any more: uploads use ``ego_bridge.py upload`` (page.setInputFiles, background).
 
 Commands:
   frontmost                              print frontmost app
@@ -44,7 +45,10 @@ Exit codes: 0 ok, 2 focus-abort, 3 control error.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import fcntl
+import functools
 import json
 import os
 import re
@@ -52,6 +56,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -69,7 +74,9 @@ if str(VIDEO_TEAM_RUNTIME_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(VIDEO_TEAM_RUNTIME_SCRIPTS))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import aside_bridge
+import ego_bridge  # runtime/scripts (on sys.path above): ego lite space transport
+# Legacy attribute name: older callers/tests patch ``helper.aside_bridge``; it is the ego bridge now.
+aside_bridge = ego_bridge
 import media_registry
 import generation_settings
 from prompt_packet_utils import (language_stats, normalize_prompt, prompt_sha256,
@@ -79,7 +86,7 @@ from prompt_packet_utils import (language_stats, normalize_prompt, prompt_sha256
 
 # Upload bundles are real APFS clones (not symlinks) in an all-ASCII per-project,
 # per-block folder. Symlinks made NSOpenPanel resolve into the Korean-named
-# media folder and Aside rejects them; the shared /tmp root mixed projects.
+# media folder; the shared /tmp root mixed projects.
 UPLOAD_ALIAS_ROOT = Path(os.environ.get('RUNWAY_UPLOAD_ALIAS_ROOT', str(Path.home() / 'RunwayUpload')))
 UPLOAD_ALIAS_MAX_AGE_SECONDS = 24 * 3600
 UPLOAD_TRANSPORT_SLOT_CAP = 3
@@ -109,7 +116,8 @@ SESSION_TRANSPORT_INCIDENTS = {
     'SESSION_CONTROL_TIMEOUT',
     'SESSION_TAB_NOT_FOUND',
     'SESSION_CLAIM_RESET',
-    'ASIDE_CONTROL_UNAVAILABLE',
+    'BROWSER_CONTROL_UNAVAILABLE',
+    'ASIDE_CONTROL_UNAVAILABLE',  # legacy name, same rung
     'RUNWAY_UI_STALE',
     'SESSION_DISCONNECTED',
 }
@@ -131,8 +139,9 @@ HUMAN_ACTION_INCIDENTS = {
     'PAYMENT_REQUIRED',
     'ACCOUNT_LIMIT',
     'ACCOUNT_WARNING',
-    'ASIDE_FILE_UPLOAD_ACCESS_REQUIRED',
+    'ASIDE_FILE_UPLOAD_ACCESS_REQUIRED',  # legacy
     'OS_PERMISSION_REQUIRED',
+    'BROWSER_USER_CONTROL',
 }
 RECOVERY_INCIDENTS = (
     SESSION_TRANSPORT_INCIDENTS
@@ -142,17 +151,17 @@ RECOVERY_INCIDENTS = (
 )
 
 SAME_SESSION_RECOVERY_LADDER = (
-    'RE_READ_EXISTING_ASIDE_RUNWAY_TAB',
+    'RE_READ_BOUND_EGO_RUNWAY_PAGE',
     'REDISCOVER_AND_RECLAIM_EXACT_SAME_SESSION_URL',
     'REFRESH_EXACT_SAME_SESSION_AND_POLL_5S_X12',
-    'SWITCH_OWNER_TOOL_ON_SAME_ASIDE_TAB_ONCE',
+    'REBIND_SAME_SESSION_IN_OWN_EGO_SPACE_ONCE',
 )
 # A chooser that does not open or commit is a path problem, not a session
 # problem: never refresh the session for it (a refresh resets duration to 5s).
 UPLOAD_TRANSPORT_LADDER = (
-    'ESCAPE_CHOOSER_REOPEN_SAME_UPLOAD_TILE_ONCE',
+    'CLOSE_ASSET_SELECTOR_REOPEN_ONCE',
     'REUSE_RUNWAY_UPLOADS_ENTRY_BY_EXACT_BUNDLE_NAME',
-    'PICKER_GO_TO_BUNDLE_FILE_PATH_THEN_SELECT',
+    'EGO_UPLOAD_BUNDLE_FILE_TO_ASSET_SELECTOR_INPUT',
 )
 REFRESH_RUNGS = {'REFRESH_EXACT_SAME_SESSION_AND_POLL_5S_X12'}
 
@@ -189,23 +198,24 @@ def osa(script: str) -> tuple[int, str, str]:
     return p.returncode, p.stdout.strip(), p.stderr.strip()
 
 
-# --- browser targeting: exact project-bound Aside CLI tab -------------------
+# --- browser targeting: exact project-bound ego lite space page --------------
 RUNWAY_HOST = 'app.runwayml.com'
 
 
 def resolve_target_app() -> str:
     forced = os.environ.get('RUNWAY_BROWSER')
-    if forced and forced != 'Aside':
-        raise SystemExit(f'ASIDE_ONLY_RUNWAY_OWNER: RUNWAY_BROWSER={forced!r}; use Aside')
-    return 'Aside'
+    # 'Aside' is the retired pin from before 2026-11-23; it maps to the only owner now.
+    if forced and forced not in ('ego', 'ego lite', 'Aside'):
+        raise SystemExit(f'EGO_ONLY_RUNWAY_OWNER: RUNWAY_BROWSER={forced!r}; use ego lite (ego_bridge.py)')
+    return 'ego lite'
 
 
 TARGET_APP = resolve_target_app()
 
 
 def browser_js(js: str) -> tuple[int, str, str]:
-    """CLI/repl only; rejects missing binding or session drift before DOM access."""
-    return aside_bridge.browser_js(js)
+    """ego space binding only; rejects missing binding or session drift before DOM access."""
+    return ego_bridge.browser_js(js)
 
 
 # --- account-warning hold ----------------------------------------------------
@@ -633,10 +643,44 @@ def load_runway_library(root: Path | None = None) -> dict:
     return data
 
 
+_LEDGER_LOCK_HELD = threading.local()
+
+
+@contextlib.contextmanager
+def runway_library_lock(root: Path | None = None):
+    """Up to 3 browser lanes share one ledger (owner 2026-11-24): every load→modify→save holds
+    this machine-wide lock, so no lane loses another lane's attach record."""
+    path = _ledger_root(root) / '_runway_library.lock'
+    held = getattr(_LEDGER_LOCK_HELD, 'paths', None)
+    if held is None:
+        held = _LEDGER_LOCK_HELD.paths = set()
+    key = str(path.resolve())
+    if key in held:  # re-entrant within one thread (seed → remember_runway_generation)
+        yield
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'a+') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        held.add(key)
+        try:
+            yield
+        finally:
+            held.discard(key)
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _ledger_locked(func):
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        with runway_library_lock(kwargs.get('root')):
+            return func(*args, **kwargs)
+    return wrapper
+
+
 def _save_runway_library(data: dict, root: Path | None = None) -> None:
     path = runway_library_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix('.tmp')
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     os.replace(tmp, path)
 
@@ -680,6 +724,7 @@ def runway_generation_names(project: Path, sha256_hex: str) -> list[str]:
     return names
 
 
+@_ledger_locked
 def remember_runway_generation(sha256_hex: str, name: str, *, project: str = '', asset_id: str = '',
                                when: str = '', root: Path | None = None) -> bool:
     """Add a Runway generation name as a Recents candidate; never overrides a recorded name."""
@@ -709,6 +754,7 @@ def _attach_step(library: dict, sha256_hex: str, bundle_name: str) -> dict:
             'upload_fallback': bundle_name}
 
 
+@_ledger_locked
 def record_runway_attach(sha256_hex: str, name: str, how: str, *, project: str = '',
                          block_id: str = '', asset_id: str = '',
                          root: Path | None = None, pill: str = '') -> dict:
@@ -757,6 +803,11 @@ def upload_block_reason(path: Path, root: Path | None = None) -> str:
 
 
 def seed_runway_library(runtime_root: Path, root: Path | None = None) -> dict:
+    with runway_library_lock(root):
+        return _seed_runway_library(runtime_root, root)
+
+
+def _seed_runway_library(runtime_root: Path, root: Path | None = None) -> dict:
     """Add candidate names from old upload receipts and bundles (never verified)."""
     root = _ledger_root(root)
     found: dict[str, list[tuple[str, str, str]]] = {}
@@ -1059,13 +1110,14 @@ def create_recovery_checkpoint(
 
 def _human_action_for_incident(incident: str) -> str:
     actions = {
-        'LOGIN_REQUIRED': '같은 Aside Runway 탭에서 다시 로그인한 뒤 “로그인 완료”라고 알려 달라.',
-        'CAPTCHA_REQUIRED': '같은 Aside Runway 탭의 CAPTCHA를 직접 완료한 뒤 “완료”라고 알려 달라.',
+        'LOGIN_REQUIRED': 'ego lite에서 이 레인의 Space(vt-<프로젝트>-seedance)를 열어 Runway에 다시 로그인한 뒤 “로그인 완료”라고 알려 달라(ego_bridge.py handoff/resume).',
+        'CAPTCHA_REQUIRED': 'ego lite의 같은 레인 Space에서 CAPTCHA를 직접 완료한 뒤 “완료”라고 알려 달라.',
         'PAYMENT_REQUIRED': '결제 또는 크레딧 변경은 자동 수행하지 않는다. 원하는 처리 방향을 명시해 달라.',
         'ACCOUNT_LIMIT': 'Runway 계정 제한 화면을 확인·해제한 뒤 같은 세션을 유지하고 “제한 해제”라고 알려 달라.',
         'ACCOUNT_WARNING': 'Runway 자동화/계정 정지 경고가 떴다. 모든 디스패치는 PROVIDER_HOLD로 중단됐다. 경고를 직접 확인·닫고 재개 여부를 알려 달라(video-codex-runtime hold --clear는 사용자 확인 후에만).',
-        'ASIDE_FILE_UPLOAD_ACCESS_REQUIRED': 'Aside에서 Runway 파일 업로드 권한을 허용한 뒤 “파일 접근 켬”이라고 알려 달라.',
-        'OS_PERMISSION_REQUIRED': 'macOS가 요청한 Aside/Computer Use 파일·접근성 권한을 허용한 뒤 “권한 허용”이라고 알려 달라.',
+        'ASIDE_FILE_UPLOAD_ACCESS_REQUIRED': 'ego lite가 요청한 파일 접근 권한을 허용한 뒤 “파일 접근 켬”이라고 알려 달라.',
+        'OS_PERMISSION_REQUIRED': 'macOS가 요청한 ego lite 파일·접근성 권한을 허용한 뒤 “권한 허용”이라고 알려 달라.',
+        'BROWSER_USER_CONTROL': 'ego lite에서 사용자가 이 레인 Space를 넘겨받은 상태다. 작업을 마쳤으면 “완료”라고 알려 달라(그 뒤 ego_bridge.py resume).',
     }
     return actions[incident]
 
@@ -1140,8 +1192,8 @@ def record_recovery_incident(
             state['next_action'] = 'WAIT_FOR_EXACT_USER_ACTION'
             state['after_recovery_action'] = None
             state['required_user_action'] = (
-                '같은 Aside 창에서 기존 Runway 세션 URL을 다시 열고 Aside 제어 연결을 '
-                '복구한 뒤 “세션 연결됨”이라고 알려 달라. 새 생성 세션을 만들거나 Generate를 누르지 않는다.')
+                'ego lite가 실행 중인지 확인해 달라(ego-browser ready). 레인 Space의 기존 Runway 세션 URL이 '
+                '열려 있어야 한다. 확인되면 “세션 연결됨”이라고 알려 달라. 새 생성 세션을 만들거나 Generate를 누르지 않는다.')
     else:
         key = slot or 'UNSPECIFIED_SLOT'
         semantic = state.setdefault('semantic_attachment_failures_by_slot', {})
@@ -1232,7 +1284,7 @@ def cmd_prepare_upload_alias(args) -> int:
     with receipt.open('a', encoding='utf-8') as handle:
         handle.write(json.dumps(row, ensure_ascii=False) + '\n')
     evidence(args, 'prepare-upload-alias', 'validated registry asset -> ASCII bundle clone',
-             json.dumps(result, ensure_ascii=False), 'READY_FOR_NATIVE_CHOOSER')
+             json.dumps(result, ensure_ascii=False), 'READY_FOR_BACKGROUND_UPLOAD')
     print(json.dumps({'ok': True, **result}, ensure_ascii=False, indent=2))
     return 0
 
@@ -1284,6 +1336,22 @@ def cmd_run_block(args) -> int:
         return _g
     import run_block
     result = run_block.run(Path(args.project), args.block_id, start=args.start, from_slot=args.from_slot)
+    print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+    if result.get('reason_code') == 'ACCOUNT_WARNING':
+        return ACCOUNT_WARNING_EXIT
+    if result.get('reason_code') == 'PROVIDER_HOLD':
+        return PROVIDER_HOLD_EXIT
+    return 0 if result.get('ok') else 1
+
+
+def cmd_generate_once(args) -> int:
+    """The one guarded Generate click of a READY block (exactly-once ledger in run_block)."""
+    _g = guard_page(args, 'generate-once (before click)')
+    if _g is not None:
+        return _g
+    import run_block
+    result = run_block.generate_once(Path(args.project), args.block_id, dry_run=args.dry_run,
+                                     after_no_card=args.after_no_card)
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
     if result.get('reason_code') == 'ACCOUNT_WARNING':
         return ACCOUNT_WARNING_EXIT
@@ -1418,83 +1486,6 @@ if fm is not "{TARGET_APP}" then error "ABORT_FOCUS_NOT_{TARGET_APP.upper()}: " 
 '''
 
 
-def native_picker_guard() -> str:
-    """Read exact CLI identity; native modal proof never navigates or selects."""
-    binding = aside_bridge.require_project()
-    observed = aside_bridge.repl(aside_bridge.binding_script(
-        binding, '({windowId:matches[0].windowId,url:await page.url()})',
-        require_active=True, require_focused=False), binding.get('account'))
-    window_id = str(observed.get('windowId', ''))
-    if not re.fullmatch(r'[1-9][0-9]*', window_id):
-        raise ValueError('ASIDE_NATIVE_WINDOW_ID_INVALID')
-    current_url = observed.get('url', '')
-    if aside_bridge.session_identity(current_url) != aside_bridge.session_identity(binding['session_url']):
-        raise ValueError('ASIDE_NATIVE_SESSION_MISMATCH')
-    return f'''
-tell application "{TARGET_APP}"
-    if (id of front window as text) is not {json.dumps(window_id)} then error "ABORT_NATIVE_WINDOW_CHANGED"
-    if (URL of active tab of front window) is not {json.dumps(current_url)} then error "ABORT_NATIVE_TAB_CHANGED"
-end tell
-tell application "System Events"
-    tell process "{TARGET_APP}"
-        set mainCandidates to {{}}
-        repeat with candidateWindow in windows
-            if (value of attribute "AXMain" of candidateWindow) is true then set end of mainCandidates to contents of candidateWindow
-        end repeat
-        if (count mainCandidates) is not 1 then error "ABORT_NATIVE_MAIN_WINDOW"
-        set nativeMainWindow to item 1 of mainCandidates
-        if not (exists sheet 1 of nativeMainWindow) then error "ABORT_NO_PICKER_SHEET"
-        if (value of attribute "AXIdentifier" of sheet 1 of nativeMainWindow) is not "open-panel" then error "ABORT_NOT_OPEN_PANEL"
-    end tell
-end tell
-'''
-
-
-def run_verified(args, action: str, tail: str, pre: str = '', *, native_picker: bool = False) -> int:
-    """Validate/activate/revalidate, then guarded pre + tail in one osascript.
-
-    Refuses to fire keys while a CJK IME is active — see the input-method guard.
-    """
-    # First require the exact active tab, but permit Aside to be in the
-    # background: requiring window focus here prevents our own activation.
-    # This preliminary observation never authorizes keys or clipboard writes.
-    rc, _out, err = aside_bridge.browser_js('true', require_active=True, require_focused=False)
-    if rc:
-        evidence(args, action, 'exact bound tab active before native action', err, 'FOCUS_ABORT')
-        return 2
-    rc, out, err = osa(VERIFY_BLOCK)
-    if rc:
-        evidence(args, action, 'activate existing Aside without input', err or out, 'FOCUS_ABORT')
-        return 2
-    # Activation can select another window, and the user may have switched
-    # tabs. Re-read both exact identity and focused-window state before input.
-    rc, _out, err = aside_bridge.browser_js('true', require_active=True)
-    picker_guard = ''
-    if native_picker and (not rc or 'ASIDE_NATIVE_BOUND_TAB_NOT_ACTIVE' in err):
-        try:
-            picker_guard = native_picker_guard()
-            rc, _out, err = osa(VERIFY_BLOCK + picker_guard)
-        except (ValueError, OSError, KeyError, TypeError) as exc:
-            rc, err = 2, str(exc)
-    if rc:
-        evidence(args, action, 'exact bound tab focused after activation', err, 'FOCUS_ABORT')
-        return 2
-    if 'keystroke' in tail or 'key code' in tail:
-        st = ime_state()
-        if st.get('cjk_active'):
-            evidence(args, action, 'input source safe for keystrokes',
-                     json.dumps({**st, 'required_action': IME_REMEDY}, ensure_ascii=False),
-                     'BLOCKED_IME_ACTIVE')
-            return 4
-    rc, out, err = osa(VERIFY_BLOCK + picker_guard + pre + tail)
-    if rc != 0:
-        verdict = 'FOCUS_ABORT' if 'ABORT_FOCUS' in err else 'ASIDE_CONTROL_ERROR'
-        evidence(args, action, f'frontmost={TARGET_APP} then action', err or out, verdict)
-        return 2 if verdict == 'FOCUS_ABORT' else 3
-    evidence(args, action, f'frontmost={TARGET_APP} then action', out or 'done', 'DONE_VERIFY_VISUALLY')
-    return 0
-
-
 def cmd_frontmost(args) -> int:
     rc, out, err = osa('tell application "System Events" to name of first application process whose frontmost is true')
     print(out or err)
@@ -1502,81 +1493,33 @@ def cmd_frontmost(args) -> int:
 
 
 def cmd_escape(args) -> int:
+    """Escape on the bound ego page (page keyboard input; no window focus, no AppleScript)."""
     _g = guard_page(args, 'escape')
     if _g is not None:
         return _g
-    return run_verified(args, 'ESC', 'tell application "System Events" to key code 53')
+    try:
+        ego_bridge.act("await page.keyboard.press('Escape');return true;")
+    except ego_bridge.BridgeError as exc:
+        evidence(args, 'ESC', 'ego page Escape', str(exc), 'BROWSER_CONTROL_ERROR')
+        return 3
+    evidence(args, 'ESC', 'ego page Escape', 'done', 'DONE_VERIFY_VISUALLY')
+    return 0
+
+
+def _native_chooser_retired(args, action: str) -> int:
+    msg = ('NATIVE_CHOOSER_RETIRED: ego lite intercepts file choosers; upload the bundle file with '
+           'ego_bridge.py upload --binding <lanes/seedance/browser_binding.json> --file <RW_file> --block <B>')
+    evidence(args, action, 'native chooser route', msg, 'REFUSED')
+    print(json.dumps({'ok': False, 'error': msg}, ensure_ascii=False))
+    return 2
 
 
 def cmd_picker_go(args) -> int:
-    _g = guard_page(args, 'picker-go (before attach)')
-    if _g is not None:
-        return _g
-    path = str(Path(args.path).expanduser())
-    pre = f'set the clipboard to {json.dumps(path)}\n'
-    tail = f'''
-tell application "System Events"
-    tell process "{TARGET_APP}"
-        if not (exists sheet 1 of nativeMainWindow) then error "ABORT_NO_PICKER_SHEET"
-        keystroke "g" using {{command down, shift down}}
-        delay 0.5
-        if not (exists sheet 1 of nativeMainWindow) then error "ABORT_GO_SHEET_LOST"
-        keystroke "a" using {{command down}}
-        delay 0.1
-        key code 51
-        delay 0.1
-        keystroke "v" using {{command down}}
-        delay 0.3
-        key code 36
-    end tell
-end tell
-'''
-    return run_verified(args, f'picker-go {path}', tail, pre=pre, native_picker=True)
+    return _native_chooser_retired(args, 'picker-go')
 
 
 def cmd_picker_select(args) -> int:
-    _g = guard_page(args, 'picker-select (before attach)')
-    if _g is not None:
-        return _g
-    """Select one visible helper alias via AX, without keyboard/IME events."""
-    path = Path(os.path.abspath(Path(args.path).expanduser()))
-    if (not _inside_bundle_root(path, Path(os.path.abspath(UPLOAD_ALIAS_ROOT)))
-            or path.is_symlink() or not path.is_file()):
-        raise ValueError('PICKER_SELECT_REQUIRES_LIVE_HELPER_BUNDLE_FILE')
-    if not re.fullmatch(r'[A-Za-z0-9_]+\.(png|jpg|jpeg|webp|mp4|mov|wav|mp3)', path.name):
-        raise ValueError('PICKER_SELECT_ALIAS_NAME_INVALID')
-    blocked = upload_block_reason(path)
-    if blocked:
-        raise ValueError(blocked)
-    tail = f'''
-tell application "System Events"
-    tell process "{TARGET_APP}"
-        if (value of pop up button 1 of splitter group 1 of sheet 1 of nativeMainWindow) is not {json.dumps(path.parent.name)} then error "ABORT_NATIVE_ALIAS_FOLDER"
-        set listView to outline 1 of scroll area 1 of splitter group 1 of splitter group 1 of sheet 1 of nativeMainWindow
-        if (value of attribute "AXIdentifier" of listView) is not "ListView" then error "ABORT_NATIVE_LIST_LAYOUT"
-        set candidates to {{}}
-        repeat with rr in rows of listView
-            repeat with cell in UI elements of rr
-                repeat with field in text fields of cell
-                    if value of field is {json.dumps(path.name)} then set end of candidates to contents of rr
-                end repeat
-            end repeat
-        end repeat
-        if (count candidates) is not 1 then error "ABORT_NATIVE_UNIQUE_FILE_ROW"
-        set targetRow to item 1 of candidates
-        set value of attribute "AXSelected" of targetRow to true
-        if (value of attribute "AXSelected" of targetRow) is not true then error "ABORT_NATIVE_SELECTION_NOT_APPLIED"
-        set openCandidates to {{}}
-        repeat with bb in buttons of sheet 1 of nativeMainWindow
-            if (value of attribute "AXIdentifier" of bb) is "OKButton" then set end of openCandidates to contents of bb
-        end repeat
-        if (count openCandidates) is not 1 then error "ABORT_NATIVE_UNIQUE_OPEN_BUTTON"
-        if enabled of (item 1 of openCandidates) is not true then error "ABORT_NATIVE_OPEN_DISABLED"
-    end tell
-end tell
-return "ROW_SELECTED_VERIFY_OPEN_AND_THUMBNAIL"
-'''
-    return run_verified(args, f'picker-select {path.name}', tail, native_picker=True)
+    return _native_chooser_retired(args, 'picker-select')
 
 
 GEN_BTN_JS = r"""
@@ -1633,7 +1576,7 @@ def read_generate_state() -> dict:
     """Read visible Generate button color. User rule: blue=clickable, gray=inactive; ignore AX/DOM disabled heuristics."""
     rc, out, err = browser_js(GEN_BTN_JS)
     if rc != 0:
-        return {'verdict': 'ASIDE_CONTROL_ERROR', 'browser': TARGET_APP, 'error': err[-500:]}
+        return {'verdict': 'BROWSER_CONTROL_ERROR', 'browser': TARGET_APP, 'error': err[-500:]}
     if out == 'NO_GENERATE_BUTTON':
         return {'verdict': 'NO_GENERATE_BUTTON'}
     try:
@@ -1746,7 +1689,7 @@ def cmd_paste_prompt(args) -> int:
         return 1
     if getattr(args, 'pack', None):
         try:
-            project = aside_bridge.require_project(prompt_file=prompt_path)
+            project = ego_bridge.require_project(prompt_file=prompt_path)
             prompt_language = validate_paste_pack(Path(args.pack), expected_normalized, Path(project['project']))
         except (OSError, ValueError) as exc:
             print(json.dumps({'ok': False, 'verdict': 'PROMPT_PACK_PREFLIGHT_FAILED', 'error': str(exc)}))
@@ -1765,9 +1708,9 @@ def cmd_paste_prompt(args) -> int:
         print(json.dumps(st, ensure_ascii=False))
         return 1
     try:
-        aside_bridge.require_project(prompt_file=prompt_path)
+        ego_bridge.require_project(prompt_file=prompt_path)
     except (OSError, ValueError) as exc:
-        evidence(args, 'paste-prompt', 'prompt belongs to the bound project', str(exc), 'ASIDE_BINDING_ERROR')
+        evidence(args, 'paste-prompt', 'prompt belongs to the bound project', str(exc), 'BROWSER_BINDING_ERROR')
         return 3
     # Idempotent ensure: matching accepted text needs no second paste. Preserve
     # every other non-empty editor; Lexical replace has been seen to append.
@@ -1778,7 +1721,7 @@ def cmd_paste_prompt(args) -> int:
 })()""" % (PROMPT_BLOCKING_DIALOG_JS, PROMPT_SEL, PROMPT_DOM_TEXT_JS))
     if rc != 0:
         evidence(args, 'paste-prompt-preflight', 'read empty Lexical editor',
-                 before_err[-200:], 'ASIDE_CONTROL_ERROR')
+                 before_err[-200:], 'BROWSER_CONTROL_ERROR')
         return 3
     try:
         before_state = json.loads(before_out)
@@ -1831,7 +1774,7 @@ def cmd_paste_prompt(args) -> int:
 })()""" % (payload, PROMPT_BLOCKING_DIALOG_JS)
     rc, out, err = browser_js(js)
     if rc != 0:
-        evidence(args, 'paste-prompt', 'lexical paste', err[-200:], 'ASIDE_CONTROL_ERROR')
+        evidence(args, 'paste-prompt', 'lexical paste', err[-200:], 'BROWSER_CONTROL_ERROR')
         return 3
     try:
         st = json.loads(out)
@@ -1855,7 +1798,7 @@ def cmd_paste_prompt(args) -> int:
 })()""" % (PROMPT_BLOCKING_DIALOG_JS, PROMPT_SEL, PROMPT_DOM_TEXT_JS))
         if rc != 0:
             evidence(args, 'paste-prompt-verify', 'read committed Lexical text',
-                     read_err[-200:], 'ASIDE_CONTROL_ERROR')
+                     read_err[-200:], 'BROWSER_CONTROL_ERROR')
             return 3
         try:
             read_state = json.loads(read_out)
@@ -1916,14 +1859,14 @@ def cmd_read_prompt(args) -> int:
     head:t.slice(0,60), tail:t.slice(-60)});
 })()""" % (PROMPT_BLOCKING_DIALOG_JS, PROMPT_SEL, PROMPT_DOM_TEXT_JS, RUNWAY_PROMPT_CHAR_LIMIT))
     if rc != 0:
-        evidence(args, 'read-prompt', 'read editor', err[-200:], 'ASIDE_CONTROL_ERROR')
+        evidence(args, 'read-prompt', 'read editor', err[-200:], 'BROWSER_CONTROL_ERROR')
         return 3
     st = json.loads(out)
     actual = str(st.pop('text', ''))
     st['actual_prompt_sha256'] = prompt_sha256(normalize_prompt(actual))
     if getattr(args, 'file', None):
         path = Path(args.file).expanduser().resolve()
-        aside_bridge.require_project(prompt_file=path)
+        ego_bridge.require_project(prompt_file=path)
         expected = normalize_prompt(path.read_text(encoding='utf-8'))
         st['expected_prompt_sha256'] = prompt_sha256(expected)
         st['content_match'] = bool(st.get('ok')) and normalize_prompt(actual) == expected
@@ -3203,7 +3146,7 @@ def cmd_settings_verify(args) -> int:
     if _g is not None:
         return _g
     try:
-        aside_bridge.require_project(Path(args.project))
+        ego_bridge.require_project(Path(args.project))
         rc, _out, err = browser_js('true')
         if rc:
             raise ValueError(err)
@@ -3261,7 +3204,8 @@ def evaluate_queue_exit(project: Path) -> dict:
         # This is not a queue observation. Permit only the narrow case before
         # any binding/transaction, never a lost or corrupt queue's replacement.
         production_evidence = (
-            (metadata / 'aside_binding.json').exists()
+            (metadata / 'browser_binding.json').exists()
+            or (metadata / 'aside_binding.json').exists()
             or (metadata / 'recovery_state.json').exists()
             or (metadata / 'recovery_events.jsonl').exists()
             or any((metadata / 'recovery').glob('*.json'))
@@ -3478,8 +3422,7 @@ def cmd_recover(args) -> int:
     if _g is not None:
         return _g
     rc1 = cmd_escape(args)
-    rc, out, _ = osa('tell application "System Events" to name of first application process whose frontmost is true')
-    evidence(args, 'recover', 'ESC sent, frontmost reported', f'frontmost={out}', 'RECOVERY_STEP_DONE')
+    evidence(args, 'recover', 'ESC sent on bound ego page', f'rc={rc1}', 'RECOVERY_STEP_DONE')
     print(json.dumps({'next': 'clean polluted field manually/by click+CmdA+Delete, re-screenshot, re-classify state before resuming'}))
     return rc1
 
@@ -3500,7 +3443,15 @@ def _adopt_project_generation_model(args) -> None:
         sb = json.loads((Path(project) / 'preprod/02_storyboard/storyboard.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return
-    if ((sb.get('generation') or {}).get('model')) == 'Seedance 2.5':
+    model = (sb.get('generation') or {}).get('model')
+    if not model:
+        # 2026-11-24: an unpinned preprod storyboard means Seedance 2.5 (runtime preprod.generation()).
+        try:
+            import preprod
+            model = preprod.generation(Path(project))['model']
+        except Exception:  # noqa: BLE001 - unreadable/invalid storyboard keeps the explicit-only rule
+            model = None
+    if model == 'Seedance 2.5':
         REQUIRED_GENERATION_MODEL = 'Seedance 2.5'
         QUEUE_TARGET_DEFAULT = 1
 
@@ -3509,7 +3460,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--evidence', default=None)
     ap.add_argument('--state', default=None)
-    ap.add_argument('--binding', help='project aside_binding.json; otherwise RUNWAY_ASIDE_BINDING')
+    ap.add_argument('--binding', help='project lanes/seedance/browser_binding.json; otherwise RUNWAY_BROWSER_BINDING')
     sub = ap.add_subparsers(dest='cmd', required=True)
     sub.add_parser('frontmost').set_defaults(fn=cmd_frontmost)
     sub.add_parser('escape').set_defaults(fn=cmd_escape)
@@ -3548,6 +3499,13 @@ def main() -> int:
     p.add_argument('--start', choices=['attach', 'settings', 'paste', 'preflight'], default='attach')
     p.add_argument('--from-slot', type=int, default=1)
     p.set_defaults(fn=cmd_run_block)
+    p = sub.add_parser('generate-once', help='the single guarded Generate click of a READY block (--dry-run: all gates, no click)')
+    p.add_argument('--project', required=True)
+    p.add_argument('--block-id', required=True)
+    p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--after-no-card', action='store_true',
+                   help='only after recovery-record RUNWAY_UI_STALE for an earlier click that showed no card')
+    p.set_defaults(fn=cmd_generate_once)
     p = sub.add_parser('record-generate', help='after the one Generate click and the matching card: record the provider job (no browser)')
     p.add_argument('--project', required=True)
     p.add_argument('--block-id', required=True)
@@ -3682,7 +3640,7 @@ def main() -> int:
     args = ap.parse_args()
     _adopt_project_generation_model(args)
     if args.binding:
-        os.environ['RUNWAY_ASIDE_BINDING'] = str(Path(args.binding).expanduser().resolve())
+        os.environ['RUNWAY_BROWSER_BINDING'] = str(Path(args.binding).expanduser().resolve())
     return args.fn(args)
 
 
