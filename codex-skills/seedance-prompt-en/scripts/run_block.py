@@ -19,6 +19,7 @@ Phases (re-runnable with --start):
 """
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import json
 from pathlib import Path
@@ -81,10 +82,12 @@ STATE_JS = r"""(() => {
  const gen=bs.filter(e=>e.innerText.trim()==='Generate');
  return {model:q('button[aria-label="Video models"]')?.innerText.trim()||null,
   duration:q('button[aria-label="Duration"]')?.innerText.trim()||null,
-  ratio:q('button[aria-label="Aspect ratio"]')?.innerText.trim()||null,
-  resolution:q('button[aria-label="Resolution"]')?.innerText.trim()||null,
-  multi_reference:q('input[value="multi-reference"]')?.checked??null,
-  audio:q('button[aria-label="Audio"]')?.getAttribute('aria-pressed')??null,
+  // 2026-11-13 Runway UI: ratio+resolution share one button ("16:9 · 720p"), the multi-reference
+  // checkbox became the "Input mode" radio tab, and Audio moved into the Advanced Settings popover.
+  ratio:(q('button[aria-label="Aspect ratio"]')?.innerText.trim())||(q('button[aria-label="Aspect ratio and resolution"]')?.innerText.split('·')[0].trim())||null,
+  resolution:(q('button[aria-label="Resolution"]')?.innerText.trim())||(q('button[aria-label="Aspect ratio and resolution"]')?.innerText.split('·')[1]?.trim())||null,
+  multi_reference:q('input[value="multi-reference"]')?.checked??([...document.querySelectorAll('[role=radiogroup][aria-label="Input mode"] [role=radio]')].find(e=>e.innerText.trim()==='Reference')?.getAttribute('aria-checked')==='true'?true:null),
+  audio:q('button[aria-label="Audio"]')?.getAttribute('aria-pressed')??(window.__rbAudio??null),
   tier:q('#credit-info-button')?.innerText.trim()||null,
   refs:bs.map(e=>(e.getAttribute('aria-label')||'').match(/^View Image (\d+) larger$/)).filter(Boolean).map(m=>Number(m[1])),
   prompt:ed.length===1?ed[0].innerText:null, editors:ed.length,
@@ -161,8 +164,11 @@ def _select_from_uploads(ctx: dict, page: Page, slot: dict, index: int, file_pat
     import runway_ui_helper as h
     opened = page.js(_wait_js(
         'if(document.querySelector(\'%s\'))return "open";'
-        'const b=[...document.querySelectorAll("button")].filter(e=>e.getClientRects().length&&e.innerText.trim()==="Reference");'
-        'if(b.length===1&&!window.__rbOpen){window.__rbOpen=1;b[0].click();}return null;' % SELECTOR, 8000))
+        # 2026-11-13: Runway added an "Input mode" radio tab also labelled "Reference"; prefer the
+        # add-reference slot, and never count role=radio tabs as the opener.
+        'const t=[...document.querySelectorAll(\'button[data-tour-target="tool-add-reference"]\')].filter(e=>e.getClientRects().length);'
+        'const b=t.length?t:[...document.querySelectorAll("button")].filter(e=>e.getClientRects().length&&e.getAttribute("role")!=="radio"&&e.innerText.trim()==="Reference");'
+        'if(b.length>=1&&!window.__rbOpen){window.__rbOpen=1;b[0].click();}return null;' % SELECTOR, 8000))
     page.js('(()=>{window.__rbOpen=0;return true})()')
     if opened != 'open':
         raise Stop('ASSET_SELECTOR_NOT_OPENED', {'slot': slot['reference_token']})
@@ -173,6 +179,9 @@ def _select_from_uploads(ctx: dict, page: Page, slot: dict, index: int, file_pat
         page.js('(()=>{const d=document.querySelector(\'%s\');const b=[...d.querySelectorAll("button")]'
                 '.filter(e=>e.innerText.trim()===%s);if(b.length!==1)throw Error("FILTER_PILL");'
                 'b[0].click();return true})()' % (SELECTOR, json.dumps(pill)))
+        # 2026-11-13: the search box can render a beat after the dialog/pill switch.
+        if page.js(_wait_js('return document.querySelector(\'%s input[type=search]\')?"ok":null;' % SELECTOR, 8000)) != 'ok':
+            raise Stop('ASSET_SEARCH_NOT_RENDERED', {'slot': slot['reference_token'], 'pill': pill})
         page.act('const i=page.locator(%s);await i.fill(%s);await i.press("Enter");return true;'
                  % (json.dumps(SELECTOR + ' input[type=search]'), json.dumps(name)))
         count = page.js(_wait_js(
@@ -190,8 +199,23 @@ def _select_from_uploads(ctx: dict, page: Page, slot: dict, index: int, file_pat
                                                  'rows': count},
                        'select the matching row by enlarged thumbnail, record-runway-attach --how reused, '
                        f'then run-block --start attach --from-slot {index + 1}')
-        page.act('const r=page.locator(%s).filter({hasText:%s}).first();await r.dblclick();return true;'
-                 % (json.dumps(SELECTOR + ' [role=button]'), json.dumps(name)))
+        # 2026-11-13: the row can still be moving while thumbnails load ("No valid clickable point").
+        # Retry the real double-click after a settle wait, then fall back to a DOM dblclick event.
+        row_js = json.dumps(SELECTOR + ' [role=button]')
+        for attempt in range(3):
+            try:
+                time.sleep(0.6 + 0.9 * attempt)
+                page.act('const r=page.locator(%s).filter({hasText:%s}).first();await r.dblclick();return true;'
+                         % (row_js, json.dumps(name)))
+                break
+            except Stop:
+                if attempt < 2:
+                    continue
+                page.js('(()=>{const d=document.querySelector(\'%s\');const r=[...d.querySelectorAll("[role=button]")]'
+                        '.find(e=>e.innerText.split("\\n").some(l=>l.trim()===%s));if(!r)throw Error("ROW_MISSING");'
+                        'r.dispatchEvent(new MouseEvent("dblclick",{bubbles:true,cancelable:true,view:window}));return true})()'
+                        % (SELECTOR, json.dumps(name)))
+                log.append({'step': 'dom_dblclick_fallback', 'slot': slot['reference_token'], 'name': name})
         landed = page.js(_wait_js(
             'return document.querySelector(\'button[aria-label="View Image %d larger"]\')?"ok":null;' % index, 20000))
         if landed != 'ok':
@@ -219,11 +243,16 @@ def _verify_slot(page: Page, index: int, file_path: Path, slot: dict, log: list)
         'if(!im&&Date.now()-t0>4000)im=[...document.images].filter(ok).sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0];if(im)break;await new Promise(r=>setTimeout(r,250));}'
         'return im?{w:im.naturalWidth,h:im.naturalHeight}:null;})()' % index)
     shot = f'rb_{re.sub(r"[^A-Za-z0-9_-]", "_", slot.get("block", ""))}{slot["reference_token"]}_{int(time.time())}.png'
+    # The Aside REPL session folder is deleted when the call ends, so a path screenshot vanishes
+    # (11-14: every enlarged_screenshot was null and the lane refused to Generate). Return the bytes instead.
     try:
-        page.act('await page.screenshot({path:%s});return true;' % json.dumps(shot))
-        found = sorted(Path.home().glob(f'.aside/*/*/sessions/*/{shot}'))
-        screenshot = str(found[-1]) if found else None
-    except Stop:
+        b64 = page.act('const x=await page.screenshot({type:"jpeg",quality:60});return x.toString("base64");')
+        out_dir = Path.home() / 'RunwayUpload' / '_enlarged'
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dest = out_dir / shot.replace('.png', '.jpg')
+        dest.write_bytes(base64.b64decode(b64))
+        screenshot = str(dest)
+    except (Stop, ValueError, TypeError):
         screenshot = None
     page.js('(()=>{const c=[...document.querySelectorAll(\'button[aria-label="Close"]\')]'
             '.filter(e=>e.getClientRects().length);if(c[0])c[0].click();return true})()')
@@ -253,8 +282,66 @@ def settings_diff(state: dict, want: dict) -> dict:
             if v is not None and state.get(k) != v}
 
 
+AUDIO_PROBE_JS = r"""(() => {
+ const vis=e=>e&&e.getClientRects().length;
+ const stateOf=c=>{const a=c.getAttribute('aria-checked')??c.getAttribute('aria-pressed')??c.getAttribute('data-state')??c.getAttribute('data-selected');
+  if(a!==null&&a!==undefined)return /^(true|on|checked)$/i.test(a);if(c.tagName==='INPUT')return !!c.checked;return null;};
+ const ctl='[role=switch],input[type=checkbox],button[aria-pressed],[aria-checked],[data-state],[data-selected]';
+ // 1) a control whose own label mentions audio
+ for (const c of [...document.querySelectorAll(ctl)]) {
+  const lab=(c.getAttribute('aria-label')||'')+' '+(c.id?(document.querySelector('label[for="'+c.id+'"]')?.innerText||''):'');
+  if(/audio|sound/i.test(lab)&&(vis(c)||c.tagName==='INPUT')){const on=stateOf(c);if(on!==null){window.__rbAudioEl=c;return {found:true,on,how:'label',tag:c.tagName,lab:lab.trim().slice(0,40)};}}
+ }
+ // 2) visible text exactly "Audio": walk up to 5 ancestors for a toggle
+ const texts=[...document.querySelectorAll('span,p,label,div')].filter(e=>vis(e)&&/^(generate )?(audio|sound)$/i.test((e.innerText||'').trim()));
+ for (const t of texts) {
+  let n=t;
+  for (let i=0;i<5&&n;i++,n=n.parentElement) {
+   const c=[...n.querySelectorAll(ctl)].find(x=>vis(x)||x.tagName==='INPUT');
+   if(c){const on=stateOf(c);if(on!==null){window.__rbAudioEl=c;return {found:true,on,how:'text+'+i,tag:c.tagName,role:c.getAttribute('role')};}}
+  }
+ }
+ const pop=[...document.querySelectorAll('[role=dialog],[role=menu],[data-trigger],[class*=opover]')].filter(vis).map(e=>e.outerHTML.slice(0,1500));
+ return {found:false,texts:texts.length,pop};
+})()"""
+
+
+def _probe_audio(page: Page, log: list, want_on: bool) -> None:
+    """Read the Audio toggle (2026-11-13: a hidden input[aria-label=Audio] is readable without opening
+    Advanced Settings). Open the popover only if needed, and always close it again before paste."""
+    if page.js("(()=>!!document.querySelector('button[aria-label=\"Audio\"]'))()"):
+        return
+    probe = page.js(AUDIO_PROBE_JS)
+    opened = False
+    if not probe.get('found') or (want_on and not probe.get('on')):
+        page.js("(()=>{const b=document.querySelector('button[aria-label=\"Advanced Settings\"]');"
+                "if(!b)throw Error('ADVANCED_SETTINGS_MISSING');if(b.getAttribute('aria-expanded')!=='true')b.click();return true})()")
+        opened = True
+        time.sleep(0.8)
+        probe = page.js(AUDIO_PROBE_JS)
+        if probe.get('found') and want_on and not probe.get('on'):
+            page.js('(()=>{if(!window.__rbAudioEl)throw Error("AUDIO_EL");window.__rbAudioEl.click();return true})()')
+            time.sleep(0.5)
+            probe = page.js(AUDIO_PROBE_JS)
+            log.append({'step': 'audio_switched_on', 'probe': probe})
+    page.js("(()=>{window.__rbAudio=%s;return true})()" % (
+        json.dumps('true' if probe.get('on') else 'false') if probe.get('found') else 'null'))
+    _close_advanced(page)
+    log.append({'step': 'audio_probe', 'probe': {k: v for k, v in probe.items() if k != 'pop'}, 'opened': opened})
+
+
+def _close_advanced(page: Page) -> None:
+    for _ in range(3):
+        if not page.js("(()=>document.querySelector('button[aria-label=\"Advanced Settings\"]')?.getAttribute('aria-expanded')==='true')()"):
+            return
+        page.js("(()=>{document.querySelector('button[aria-label=\"Advanced Settings\"]').click();return true})()")
+        time.sleep(0.4)
+    page.act("await page.keyboard.press('Escape');return true;")
+
+
 def phase_settings(ctx: dict, page: Page, log: list) -> None:
     want = expected_settings(ctx['settings'])
+    _probe_audio(page, log, want.get('audio') == 'true')
     diff = settings_diff(page.js(STATE_JS), want)
     if 'duration' in diff:
         page.js('(()=>{const b=document.querySelector(\'button[aria-label="Duration"]\');'
@@ -277,17 +364,52 @@ def clear_stale_prompt(page: Page, log: list) -> None:
     before = page.js(read)
     if not before or before < 0:
         return
+    # 2026-11-13: keystrokes are lost when the Aside window is not frontmost; delete through a
+    # Lexical beforeinput event on a full selection (no keystrokes), keyboard only as fallback.
     page.js("(()=>{const e=[...document.querySelectorAll('[contenteditable][data-lexical-editor]')]"
             ".filter(x=>x.getClientRects().length)[0];e.focus();const r=document.createRange();"
-            "r.selectNodeContents(e);const s=window.getSelection();s.removeAllRanges();s.addRange(r);return true})()")
-    page.act("await page.keyboard.press('Backspace');return true;")
+            "r.selectNodeContents(e);const s=window.getSelection();s.removeAllRanges();s.addRange(r);"
+            "e.dispatchEvent(new InputEvent('beforeinput',{inputType:'deleteContentBackward',bubbles:true,cancelable:true}));"
+            "return true})()")
+    time.sleep(0.5)
     after = page.js(read)
+    if after:
+        page.act("await page.keyboard.press('Backspace');return true;")
+        after = page.js(read)
+    if after:
+        # 2026-11-13: a DOM range selection no longer reaches Lexical; use a real click + Cmd+A.
+        for _ in range(2):
+            page.act("const e=page.locator('[contenteditable][data-lexical-editor]').first();await e.click();"
+                     "await page.keyboard.press('Meta+A');await page.keyboard.press('Backspace');return true;")
+            time.sleep(0.4)
+            after = page.js(read)
+            if not after:
+                break
     if after:
         raise Stop('PROMPT_CLEAR_FAILED', {'before_chars': before, 'after_chars': after})
     log.append({'step': 'cleared_stale_prompt', 'before_chars': before})
 
 
+def _close_lightbox(page: Page, log: list) -> None:
+    """2026-11-13: a result lightbox left open (produce harvest / manual review) makes paste-prompt refuse
+    with BLOCKING_DIALOG. Close only the lightbox, via its own Close button, and only when it carries no
+    provider warning text (warnings are never dismissed by the lane)."""
+    js = ("(()=>{const d=[...document.querySelectorAll('[role=dialog]')].filter(e=>e.getClientRects().length)"
+          ".find(e=>e.querySelector('button[aria-label=\"Close lightbox\"]'));if(!d)return 'none';"
+          "if(/autoclicker|terms of use|suspend|captcha/i.test(d.innerText))return 'warning';"
+          "d.querySelector('button[aria-label=\"Close lightbox\"]').click();return 'closed'})()")
+    for _ in range(2):
+        r = page.js(js)
+        if r == 'warning':
+            raise Stop('ACCOUNT_WARNING', {'where': 'lightbox'}, 'STOP: tell the user')
+        if r != 'closed':
+            return
+        log.append({'step': 'closed_result_lightbox'})
+        time.sleep(0.6)
+
+
 def phase_paste(ctx: dict, page: Page, log: list) -> None:
+    _close_lightbox(page, log)
     clear_stale_prompt(page, log)
     pasted = _helper(ctx['binding_path'], 'paste-prompt', '--replace', '--file', str(ctx['prompt_path']),
                      '--pack', str(ctx['pack_path']))
@@ -374,6 +496,7 @@ def run(project: Path, block: str, *, start: str = 'attach', from_slot: int = 1)
         ctx = load_context(project, block)
         page = Page(ctx['binding_path'])
         scan_for_warning(ctx, page, 'run-block start')
+        _close_lightbox(page, log)
         for phase in PHASES[PHASES.index(start):]:
             if phase == 'attach':
                 phase_attach(ctx, page, log, from_slot)

@@ -37,6 +37,8 @@ class FakePage:
             return self.state
         if '"open"' in code:
             return 'open'
+        if 'input[type=search]' in code and '"ok"' in code:
+            return 'ok'
         if 'role=button' in code and 'split' in code:
             return self.rows or None
         if 'View Image' in code and 'larger"]\')?"ok"' in code:
