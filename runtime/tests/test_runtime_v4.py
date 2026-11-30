@@ -90,6 +90,7 @@ class RuntimeV4Tests(unittest.TestCase):
         self,
         slug: str = '테스트영상',
         mode: str = video_codex_runtime.STANDARD_I2V_MODE,
+        provider: str = generation_settings.PROVIDER_RUNWAY_EGO,
     ) -> Path:
         old_root = video_codex_runtime.PROJECT_ROOT
         video_codex_runtime.PROJECT_ROOT = self.root / 'projects'
@@ -100,7 +101,7 @@ class RuntimeV4Tests(unittest.TestCase):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 video_codex_runtime.init_project(SimpleNamespace(
-                    slug=slug, brief='v4 테스트 프로젝트', mode=mode))
+                    slug=slug, brief='v4 테스트 프로젝트', mode=mode, provider=provider))
             return Path(output.getvalue().strip())
         finally:
             video_codex_runtime.PROJECT_ROOT = old_root

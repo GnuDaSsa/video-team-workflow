@@ -187,17 +187,20 @@ def pack_model(pack: dict) -> str:
 
 def validate_model_duration(pack: dict) -> list[str]:
     model = pack_model(pack)
-    cap = generation_settings.MODEL_MAX_DURATION_SEC.get(model)
-    if cap is None:
+    bounds = generation_settings.model_bounds(model)
+    if bounds is None:
         return [f'unknown_provider_model:{model}']
+    min_sec, cap = bounds
     duration = pack.get('duration_sec')
+    if isinstance(duration, int) and duration < min_sec:
+        return [f'duration_under_model_min:{model}={min_sec},actual={duration}']
     if isinstance(duration, int) and duration > cap:
         return [f'duration_over_model_cap:{model}={cap},actual={duration}']
     return []
 
 
 def validate_shot_grammar(pack: dict, binding_entries: list[tuple[str, str]]) -> list[str]:
-    """Validate single-source yield design (2.0: 15s/2-4 shots; 2.5: 5-30s/2-8 shots)."""
+    """Validate single-source yield design (2.0 Unlimited: 15s/2-4 shots; 2.5/MAGI-2/Higgsfield: 4-30s/2-8 shots)."""
     errors: list[str] = []
     grammar = pack.get('shot_grammar')
     if not grammar:
@@ -211,18 +214,25 @@ def validate_shot_grammar(pack: dict, binding_entries: list[tuple[str, str]]) ->
         return errors
 
     duration = pack.get('duration_sec')
-    is_25 = pack_model(pack) == 'Seedance 2.5'
-    if is_25:
-        # 2.5: 5-30s takes, timeline beats of ~4-8s; up to 8 labelled shots per source.
-        if not isinstance(duration, int) or not 5 <= duration <= 30:
+    model = pack_model(pack)
+    is_flex = (model in ('Seedance 2.5', 'MAGI-2')
+               or model.startswith(generation_settings.HIGGSFIELD_MODEL_PREFIX))
+    is_credit_20 = (model == 'Seedance 2.0'
+                    and pack.get('generation_provider') == generation_settings.PROVIDER_HIGGSFIELD_MCP)
+    if is_flex:
+        # 2.5 / MAGI-2 / Higgsfield models: 4-30s takes, up to 8 labelled shots per source.
+        if not isinstance(duration, int) or not 4 <= duration <= 30:
             errors.append(f'multi_shot_25_duration_out_of_range:{duration}')
+    elif is_credit_20:
+        if not isinstance(duration, int) or not 5 <= duration <= 15:
+            errors.append(f'multi_shot_20_credit_duration_out_of_range:{duration}')
     elif duration != 15:
         errors.append(f'multi_shot_source_requires_15s:{duration}')
     count = pack.get('planned_scene_count')
     explicit_six = (pack.get('provider_model') in ('Seedance 2.0', 'Seedance 2.5')
                     and pack.get('user_requested_scene_count') == 6
                     and count == 6)
-    max_count = 8 if is_25 else 4
+    max_count = 8 if is_flex else 4
     if not isinstance(count, int) or not (2 <= count <= max_count or explicit_six):
         errors.append(f'multi_shot_scene_count_must_be_2_to_{max_count}:{count}')
         return errors

@@ -289,3 +289,24 @@ Use one existing-bridge read for modal/reference/editor/Generate affordance inst
 ## Opt-in disposable QC copies
 
 Keep temporary download ownership and truthful bounded review separate from media quality approval. The installed disposable_video_qc tool requires exact new-download receipt, one-copy limit and source/report binding. Explicit project-scoped permanent-QC permission authorizes the exact journal-owned Trash copy to be unlinked after durable delete intent, without repeated per-file approval. No broad Trash cleanup, watcher, user-file deletion or physical free-space claim. See docs/contracts/2026-10-13-disposable-video-qc.md.
+
+## 2026-11-18 — 레인 모델 Terra high, 이미지 기본 Seedream 5.5
+- 사용자: "시댄스는 아스트라 쓰지마 테라하이정도면됨"
+  - 디렉터를 뺀 모든 레인을 `gpt-6.1-terra`/`high`로 고정했다(`model_routing.py`).
+  - 레인이 사용자 Codex 기본 모델(Astra 6.2 테스트)을 물려받다가 CLI 거부로 즉시 실패했기 때문이다.
+- 사용자: "엥간하면 시드림으로", "그럼 5.5로 가자"
+  - P3 이미지 기본 제공자를 Runway Seedream 5.5로 바꿨다(`templates/image_creator.md` 4번, AGENTS §2.3).
+  - 실물은 `source_photos[]`로 실사진을 첨부한다.
+  - 업로드는 Asset selector 드롭 타일을 AXPress로 눌러 네이티브 선택창을 열고 picker-go/select로 진행한다. DOM/CDP 클릭으로는 선택창이 열리지 않는다.
+
+## 2026-12-01 — 기본 생성 경로를 Higgsfield MCP로 전환
+
+- Context: Runway 계정 정지 이후 owner가 Higgsfield Ultra 플랜을 결제했고 공식 MCP(`higgsfield`, `https://mcp.higgsfield.ai/mcp`)를 연결했다. 2026-12-01 owner 지시: `"이제 생성경로는 힉스필드 mcp로 잡아야할것같아 이거는 전체 워크플로우에 수정적용해야해.."`.
+- Decision:
+  - 새 프로젝트 기본 생성 경로(`init --provider`)를 `higgsfield_mcp`로 전환했다(이미지 P3·영상 P5 공통).
+  - 크레딧제 규칙(§1.4)을 코드에 반영했다: `higgsfield_mcp`는 15초 강제 lock을 두지 않고 `billing_mode=credits` / `change_policy=credits_scene_needed_duration`으로 초기화하며, 모델 하한 이상(`Seedance 2.5`/`MAGI-2`/`higgsfield:*` 4–30초, `Seedance 2.0` 5–15초) 장면 필요 길이를 storyboard 잠금 시 `generation_duration_lock.json`에 자동 동기화한다.
+  - 생성 모델은 owner 지정 필수(임의 비교 생성 금지), 참조 이미지는 `media_import_url` 등으로 업로드 후 ID 사용, 생성물은 `media/`·`asset_registry.sqlite` 등록 및 `video-codex-runtime record-mcp-output`으로 장부·리뷰 큐를 기록해 기존 `image_qc`/`seedance_qc` 게이트를 유지한다.
+  - `next`는 `higgsfield_mcp` 프로젝트의 P3/P5에 Runway `produce` 대신 `HIGGSFIELD_MCP_IMAGE_PRODUCTION` / `HIGGSFIELD_MCP_VIDEO_PRODUCTION`을 반환하고, `produce`는 비-Runway 프로젝트에서 `PRODUCE_RUNWAY_ONLY`로 안전 중단한다. `higgsfield_mcp` production은 로컬(MCP) 리소스로 분류되어 Runway `PROVIDER_HOLD`나 `EGO_MIGRATION_INCOMPLETE`에 막히지 않는다.
+  - 예외·보조 경로 보존: Higgsfield 웹 무제한(`higgsfield_web`), Suno 음악(`music`, 생성만), Google Flow(`flow`), Runway 레거시/복구(`runway_ego`, `produce`·`PROVIDER_HOLD`·ego 안전장치 유지)는 Ego Lite로 명확히 분리 유지한다.
+- Consequences: 기존 프로젝트(`generation_provider` 미기록)는 `runway_ego`로 해석되어 깨지지 않는다. 봇 `SOUL.md`는 owner 명시 승인 없이 직접 수정하지 않고 변경 제안만 보고한다.
+- Follow-up: owner 확인 후 봇 `SOUL.md` 및 `/Users/gnudas/claude-work/orca-video-bots/README.md` 업데이트 여부 결정. Contract: `docs/contracts/2026-12-01-higgsfield-mcp-default-route.md`.

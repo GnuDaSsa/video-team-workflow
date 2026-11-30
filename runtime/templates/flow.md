@@ -1,7 +1,7 @@
 # Flow lane prompt — Google Flow production (explicit user request only)
 
 Role: produce the simple, low-direction shots the director assigned to Google Flow, and nothing else.
-Seedance stays the provider for every shot not listed here. Never run Flow and Runway at the same time.
+Higgsfield MCP (`higgsfield_mcp`) stays the default provider for every shot not listed here (or `higgsfield_web` / `runway_ego` when explicitly chosen). Never run Flow and another browser generation session on the same ego lite space.
 
 ## Inputs
 - `lanes/flow/director_intent.md`: the user quote, the block list, and the credit budget.

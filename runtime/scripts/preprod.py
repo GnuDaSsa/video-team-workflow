@@ -155,6 +155,9 @@ def validate_concept(project: Path) -> list[str]:
     _need(e, data.get('music', 'track') in {'track', 'none'}, f'concept_bad_music:{data.get("music")}')
     _need(e, data.get('generation_tier', 'Explore Mode') in {'Explore Mode', 'Credits'},
           f'concept_bad_generation_tier:{data.get("generation_tier")}')
+    if data.get('generation_provider') is not None:
+        _need(e, data.get('generation_provider') in generation_settings.GENERATION_PROVIDERS,
+              f'concept_bad_generation_provider:{data.get("generation_provider")}')
     return e
 
 
@@ -215,10 +218,13 @@ def validate_storyboard(project: Path) -> list[str]:
     known = {str(i.get('id')) for k in ('characters', 'locations') for i in b.get(k) or []}
     blocks = data.get('blocks') or []
     _need(e, bool(blocks), 'storyboard_no_blocks')
-    gen_model = (data.get('generation') or {}).get('model') or 'Seedance 2.0'
-    _need(e, gen_model in generation_settings.MODEL_MAX_DURATION_SEC, f'storyboard_unknown_generation_model:{gen_model}')
-    max_refs, max_shots = (MAX_REFS_25, MAX_SHOTS_25) if gen_model == 'Seedance 2.5' else (MAX_REFS, MAX_SHOTS)
-    model_cap = generation_settings.MODEL_MAX_DURATION_SEC.get(gen_model, 15)
+    gen_model = (data.get('generation') or {}).get('model') or 'Seedance 2.5'
+    bounds = generation_settings.model_bounds(gen_model)
+    _need(e, bounds is not None, f'storyboard_unknown_generation_model:{gen_model}')
+    model_min, model_cap = bounds if bounds else (generation_settings.MIN_DURATION_SEC, 15)
+    is_flex = gen_model != 'Seedance 2.0'
+    max_refs, max_shots = (MAX_REFS_25, MAX_SHOTS_25) if is_flex else (MAX_REFS, MAX_SHOTS)
+    credit_mode = generation_settings.is_credit_based(project)
     seen_blocks, seen_shots = set(), set()
     for index, block in enumerate(blocks, 1):
         bid = str(block.get('block_id') or '')
@@ -230,10 +236,14 @@ def validate_storyboard(project: Path) -> list[str]:
         _need(e, block.get('audio_route') in AUDIO_ROUTES, f'storyboard_{tag}_bad_audio_route')
         duration = block.get('duration_sec')
         expected = generation_settings.expected_duration(project, bid)[1].get('expected_duration_sec')
-        _need(e, duration == expected,
-              f'storyboard_{tag}_duration_{duration}_must_match_lock_{expected}')
-        _need(e, isinstance(duration, int) and duration <= model_cap,
-              f'storyboard_{tag}_duration_{duration}_over_{gen_model}_cap_{model_cap}')
+        if credit_mode and expected is None:
+            _need(e, isinstance(duration, int) and not isinstance(duration, bool) and model_min <= duration <= model_cap,
+                  f'storyboard_{tag}_duration_{duration}_out_of_{gen_model}_bounds_{model_min}_to_{model_cap}')
+        else:
+            _need(e, duration == expected,
+                  f'storyboard_{tag}_duration_{duration}_must_match_lock_{expected}')
+        _need(e, isinstance(duration, int) and not isinstance(duration, bool) and model_min <= duration <= model_cap,
+              f'storyboard_{tag}_duration_{duration}_out_of_{gen_model}_bounds_{model_min}_to_{model_cap}')
         sheets = {str(c.get('id')): str(c.get('sheet_ref_id')) for c in b.get('characters') or []}
         for ref in block.get('cast') or []:
             _need(e, ref in known, f'storyboard_{tag}_unknown_cast:{ref}')
@@ -383,6 +393,9 @@ def lock_stage(project: Path, stage: str, quote: str = '') -> dict:
     }
     write_json(lock_path(project, stage), lock)
     if stage == 'storyboard':
+        if generation_settings.is_credit_based(project):
+            generation_settings.sync_credit_storyboard_durations(
+                project, storyboard(project).get('blocks') or [], quote)
         derive_planner_files(project)
     return lock
 
@@ -456,12 +469,14 @@ def ref_rows(project: Path, block: dict) -> list[dict]:
 
 def generation(project: Path) -> dict:
     """Provider model for the whole storyboard: `generation: {model, resolution}` in storyboard.json.
-    Absent → Seedance 2.0 (the workflow default; 2.5 only on explicit user request)."""
+    Absent → Seedance 2.5 (the workflow default since 2026-11-24; 2.0 or other owner-designated
+    Higgsfield models when declared)."""
     gen = (read_json(stage_file(project, 'storyboard')) or {}).get('generation') or {}
-    model = gen.get('model') or 'Seedance 2.0'
-    if model not in generation_settings.MODEL_MAX_DURATION_SEC:
+    model = gen.get('model') or 'Seedance 2.5'
+    if generation_settings.model_bounds(model) is None:
         raise ValueError(f'UNKNOWN_PROVIDER_MODEL: {model}')
-    return {'model': model, 'resolution': gen.get('resolution')}
+    return {'model': model, 'resolution': gen.get('resolution'),
+            'provider': generation_settings.project_provider(project)}
 
 
 def write_shelf_brief(project: Path, block_id: str) -> Path:
@@ -476,22 +491,31 @@ def write_shelf_brief(project: Path, block_id: str) -> Path:
     out = shelf_dir(project, block_id)
     out.mkdir(parents=True, exist_ok=True)
     gen = generation(project)
+    provider = gen['provider']
     settings = {
+        'provider': provider,
         'model': gen['model'], 'duration_sec': block['duration_sec'], 'aspect_ratio': concept['aspect_ratio'],
         'resolution': gen['resolution'] or (b.get('resolution') or '720p'), 'audio': 'OFF' if block['audio_route'] == 'silent' else 'ON',
         'mode': 'Multi-reference', 'audio_route': block['audio_route'],
     }
-    if concept.get('generation_tier'):
-        settings['generation_tier'] = concept['generation_tier']
+    tier = concept.get('generation_tier') or ('Credits' if provider == generation_settings.PROVIDER_HIGGSFIELD_MCP else None)
+    if tier:
+        settings['generation_tier'] = tier
     write_json(out / 'settings.json', settings)
     write_json(out / 'refs.json', {'block_id': block_id, 'references': rows})
     chars = {c['id']: c for c in b.get('characters') or []}
     shots = block['shots']
     header = (f'{block["duration_sec"]} seconds, one continuous shot:' if len(shots) == 1
               else f'{block["duration_sec"]} seconds, {len(shots)} shots:')
+    limit_note = (f'- Keep Higgsfield MCP prompts within ~6,500 chars (hard limit {PROMPT_LIMIT} chars). '
+                  'No file names, paths, gate words or notes. Owner-designated model only; if submitting to MAGI-2, '
+                  'adapt `@ImageN` to `Image N` at submission time while keeping `@ImageN` in the shelf.'
+                  if provider == generation_settings.PROVIDER_HIGGSFIELD_MCP else
+                  f'- No length target; Runway accepts up to {PROMPT_LIMIT} chars. No file names, paths, gate words or notes.')
     lines = [f'# Shelf brief {block_id} (generated; do not edit)', '',
-             'Write `prompt.txt` in English. Production will paste it unchanged.', '',
-             f'- No length target; Runway accepts up to {PROMPT_LIMIT} chars. No file names, paths, gate words or notes.',
+             f'Provider route: `{provider}` | Model: `{gen["model"]}` | Duration: `{block["duration_sec"]}s`.',
+             'Write `prompt.txt` in English. Production will submit it unchanged.', '',
+             limit_note,
              f'- First line exactly: `{header}`',
              '- Include the STYLE block verbatim, and each cast IDENTITY block verbatim.',
              '- Bind every token below to its role once; use no other @ tokens.']
@@ -603,9 +627,17 @@ def lint_warnings(project: Path, stage: str, block_id: str = '') -> list[dict]:
     if stage == 'shelf':
         path = shelf_dir(project, block_id) / 'prompt.txt'
         if path.is_file():
+            text = path.read_text(encoding='utf-8')
             allow = (_block(project, block_id).get('lint_allow') or [])
-            out += _lint_rows(prompt_lint.lint(path.read_text(encoding='utf-8'), 'seedance_prompt', allow),
+            out += _lint_rows(prompt_lint.lint(text, 'seedance_prompt', allow),
                               f'shelf:{block_id}')
+            if (generation_settings.project_provider(project) == generation_settings.PROVIDER_HIGGSFIELD_MCP
+                    and len(nfc(text)) > 6500 and 'higgsfield_prompt_over_6500' not in allow):
+                out.append({'id': 'higgsfield_prompt_over_6500', 'where': f'shelf:{block_id}',
+                            'match': f'{len(nfc(text))} chars',
+                            'reason': 'Higgsfield MCP 검증 통과 범위는 ~6,500자(권장 상한 초과)',
+                            'hint': 'keep Higgsfield MCP shelf prompts within 6,500 chars or waive via lint_allow',
+                            'source': 'higgsfield-mcp-default-2026-12-01'})
     elif stage == 'storyboard':
         for block in storyboard(project).get('blocks') or []:
             allow = block.get('lint_allow') or []
@@ -643,7 +675,8 @@ def build_pack(project: Path, block_id: str) -> Path:
         'authoring_contract': prompt_packet_utils.ENGLISH_AUTHORING_CONTRACT,
         'prompt': prompt, 'prompt_file': str(out / 'prompt.txt'), 'prompt_sha256': prompt_packet_utils.prompt_sha256(prompt),
         'settings': read_json(out / 'settings.json'),
-        'provider_model': (read_json(out / 'settings.json') or {}).get('model') or 'Seedance 2.0',
+        'generation_provider': generation_settings.project_provider(project),
+        'provider_model': (read_json(out / 'settings.json') or {}).get('model') or 'Seedance 2.5',
         'reference_role_map': [{'token': r['token'], 'role': r['role'], 'asset_id': r['asset_id'],
                                 'path': r['path'], 'sha256': r['sha256']} for r in refs],
         'shot_grammar': prompt_packet_utils.SINGLE_SHOT_GRAMMAR if len(shots) == 1 else prompt_packet_utils.MULTI_SHOT_GRAMMAR,
@@ -684,6 +717,7 @@ def block_input_digest(project: Path, block_id: str) -> str:
         'style': b.get('style_block_en'), 'forbidden': b.get('forbidden_looks'), 'resolution': b.get('resolution'),
         'identity': {c: chars.get(c) for c in block.get('cast') or []},
         'aspect_ratio': concept.get('aspect_ratio'), 'tier': concept.get('generation_tier'),
+        'provider': generation_settings.project_provider(project),
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
 

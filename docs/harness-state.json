@@ -1,14 +1,14 @@
 {
-  "currentGoal": "Extend opt-in disposable QC to exact journal-owned permanent deletion and retain scoped continuation approval",
+  "currentGoal": "Switch default video-team image/video generation route to Higgsfield MCP while preserving auxiliary ego lite routes (Higgsfield Web, Suno, Flow, Runway legacy)",
   "status": "complete",
-  "currentContract": "docs/contracts/2026-10-13-disposable-video-qc.md",
+  "currentContract": "docs/contracts/2026-12-01-higgsfield-mcp-default-route.md",
   "blockers": [],
-  "nextStep": "Use scoped permanent cleanup for reviewed QC copies; active production heartbeat continues the pending paired video.",
-  "lastUpdated": "2026-10-13T08:44:55.688611+09:00",
+  "nextStep": "Owner reviews proposed bot SOUL.md / orca-video-bots/README.md updates and pushes the verified local commit when ready.",
+  "lastUpdated": "2026-12-01T00:43:00+09:00",
   "verification": {
-    "lastResult": "PASS_SCOPED_DEPLOY_AND_TWO_LIVE_DELETIONS",
-    "lastCommand": "261 tests; 18 isolated tests; Python/shell/diff/harness; scoped 3-file deployment; exact two-file purge and idempotency",
-    "notes": "Full bundle parity/deploy, physical disk free-space measurement, full video/audio perception and next scheduled-run execution"
+    "lastResult": "PASS",
+    "lastCommand": "py_compile (workflow + live); unittest discover runtime/tests (350 OK, incl. 7 new Higgsfield MCP tests); zsh -n deploy script; git diff --check; scoped archived deploy (21 files) + live CLI smoke test",
+    "notes": "No live paid Higgsfield MCP generation, no remote git push, no bot SOUL.md edits. Pre-existing unrelated dirty files in video-team-workflow left unstaged."
   },
   "recentCloseouts": [
     {
@@ -382,5 +382,13 @@
       "lastResult": "PASS_EXPLICIT_RESUME_DEPLOYED",
       "notes": "152 tests and 66-file parity PASS. Native Luna/high context and actual CUA session read verified, no echo-only result. Found other-project session collision; no media mutations. automation-2 reactivated then PAUSED. Owner still sent substantive result message despite final-only instruction."
     }
-  }
+  },
+  "notes": [
+    {
+      "at": "2026-11-18T21:40+09:00",
+      "change": "Lane routes pinned to gpt-6.1-terra/high; P3 image default Seedream 5.5 (Runway) with source_photos and AXPress upload path",
+      "verification": "test_model_routing, test_author_handoff, test_existing_owner_handoff, test_preprod, test_produce_and_lanes, test_lean_aside_release OK; test_runtime_v4 upload_transport error pre-existing at HEAD",
+      "next": "build deterministic seedream-image helper command after current Seongnam lane finishes"
+    }
+  ]
 }

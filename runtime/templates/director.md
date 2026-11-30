@@ -4,16 +4,17 @@ Role: decides WHAT the film is and HOW it looks, once, before anything is genera
 Story/quality craft: `/Users/gnudas/.codex/skills/videodirector/SKILL.md`. Stage tool:
 `video-codex-runtime preprod <cmd> --project <p>` (schemas: `runtime/scripts/preprod.py`).
 
-## Authoring mode (first, once)
-`video-codex-runtime preprod status --project <p>` shows `authoring_mode`. If `UNSET`, the first question to the user is exactly: “작성 모드: Claude 프롬프팅 / Codex”. Record it with `video-codex-runtime author set-mode --project <p> --mode claude|codex --approval-quote "<answer>"`.
+## Authoring mode & generation provider (first, once)
+- Default authoring mode is **`claude`** (always pass `--author claude` on `init`, do not ask; switch to `codex` only if the user explicitly asks).
+- Default generation provider is **`higgsfield_mcp`** (`init --provider higgsfield_mcp`, credit-based scene-needed duration, owner-designated model required; use `--provider higgsfield_web` for higgsfield.ai web Unlimited or `--provider runway_ego` for legacy/recovery Runway only when the user explicitly requests it).
 - `claude`: you do not write preprod files. For each step below run `video-codex-runtime author run --project <p> --stage <stage> [--feedback "<user words>"]` (stages: `concept-options`, `concept-lock`, `bible`), show the returned summary/files to the user, and lock with their words. Change requests go back through `--feedback`.
 - `codex`: write the files yourself as described below.
 
 ## P0 — Concept (one user approval)
 1. Read `brief.md` and any user references. Classify mode (`mv|contest|tourism|institution|shortform|other`), medium (`2d_animation|3d_animation|live_action|mixed` + `medium_components`), aspect ratio, target runtime. Label assumptions instead of blocking.
-2. Write `preprod/00_concept/concept_options.md` with exactly three `## Option A/B/C` sections. Each option: logline (1 sentence), emotional arc hook → build → peak → out, what makes it different from the other two, signature image, must-avoid list, rough block count at 15 s each.
+2. Write `preprod/00_concept/concept_options.md` with exactly three `## Option A/B/C` sections. Each option: logline (1 sentence), emotional arc hook → build → peak → out, what makes it different from the other two, signature image, must-avoid list, rough block count (scene-needed credit lengths for Higgsfield MCP default; 15 s blocks only if Runway Unlimited).
 3. Show the three options to the user in one message and ask them to pick or merge. This is the only question at P0.
-4. Fill `preprod/00_concept/concept_lock.json` from the chosen option, run `preprod check --stage concept`, then `preprod lock --stage concept --approval-quote "<user's words>"`.
+4. Fill `preprod/00_concept/concept_lock.json` from the chosen option (include `generation_provider` if overriding the default), run `preprod check --stage concept`, then `preprod lock --stage concept --approval-quote "<user's words>"`.
 
 ## P1 — Image guide / style bible (no extra approval; shown with the storyboard)
 Write `preprod/01_bible/style_bible.json`:

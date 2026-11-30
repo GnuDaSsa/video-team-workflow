@@ -12,20 +12,19 @@ Contract: `docs/contracts/2026-10-16-preprod-shelf-v5.md`. Authoring guidance: `
 |---|---|---|---|
 | P0 concept | director | `00_concept/concept_options.md` (≥3 `## Option X`), `00_concept/concept_lock.json` | user choice quote |
 | P1 style bible | director | `01_bible/style_bible.json` (`style_block_en` ≤600, `identity_block_en` ≤350) | lane self-check |
-| P2 storyboard | planner | `02_storyboard/storyboard.json` (15 s blocks, 1–4 shots, contiguous time) | user approval quote |
-| P3 image prompts | image_creator / image_qc | `03_image_prompts/<REF>.prompt.txt` (English), `image_plan.json` | all refs approved in registry |
+| P2 storyboard | planner | `02_storyboard/storyboard.json` (credit-based scene-needed blocks >=4s on Higgsfield MCP default; 15 s on Runway Unlimited, contiguous time) | user approval quote |
+| P3 image prompts | image_creator / image_qc | `03_image_prompts/<REF>.prompt.txt` (English), `image_plan.json` (default generator: Higgsfield MCP) | all refs approved in registry |
 | P4 shelf | seedance prompting | `04_shelf/<BLOCK>/{brief.md, prompt.txt, settings.json, refs.json, pack.json, SHELF_LOCK.json}` | `shelf-lock`, then one user `shelf-release` |
-| P5 production | seedance production | consumes the released shelf only | `shelf-verify` |
+| P5 production | seedance production | consumes the released shelf only (default Higgsfield MCP; opt-in `higgsfield_web` / legacy `runway_ego`) | `shelf-verify` |
 
 Changing an upstream file makes its lock and every downstream lock STALE. Re-lock moves the old copy to
 `preprod/_superseded/`. No new creative decisions at production time: edit the owning stage and re-lock.
 
 Notes on fields:
 - `concept_lock.json`: `mode` ∈ mv/contest/tourism/institution/shortform/other; `medium` ∈
-  2d_animation/3d_animation/live_action/mixed (`mixed` needs ≥2 `medium_components`).
-- `storyboard.json`: `shot_id` = `<BLOCK>_S<k>`; `shot_size`, `angle`, `camera_move` use the controlled
-  lists `SHOT_SIZES`, `ANGLES`, `CAMERA_MOVES` in `preprod.py`; `duration_sec` must equal the project
-  duration lock; `audio_route` ∈ native_diegetic_no_dialogue/native_dialogue/silent/music_reference.
+  2d_animation/3d_animation/live_action/mixed (`mixed` needs ≥2 `medium_components`); optional `generation_provider` ∈ `higgsfield_mcp` (default) / `higgsfield_web` / `runway_ego`.
+- `storyboard.json`: optional `generation: {model, resolution}` (default `Seedance 2.5`, or owner-designated `MAGI-2` / `higgsfield:<model>` / `Seedance 2.0`); `shot_id` = `<BLOCK>_S<k>`; `shot_size`, `angle`, `camera_move` use the controlled
+  lists `SHOT_SIZES`, `ANGLES`, `CAMERA_MOVES` in `preprod.py`; `duration_sec` is scene-needed (`>= model min`, auto-synced on storyboard lock in `higgsfield_mcp` credit mode) or must equal the project 15 s lock in Unlimited mode; `audio_route` ∈ native_diegetic_no_dialogue/native_dialogue/silent/music_reference.
 - `image_plan.json`: `purpose` ∈ identity/environment/prop/style; set `"source": "user_supplied"` for a
   supplied image (no prompt file needed); `asset_id` is filled once the asset is approved.
 

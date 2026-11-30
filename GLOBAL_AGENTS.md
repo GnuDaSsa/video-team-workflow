@@ -169,18 +169,18 @@ This block is the tie-breaker. Previously this file said "Seedance follows the s
 
 | Rank | Document | Owns |
 |---|---|---|
-| 1 | `~/Documents/Codex/video-team-runtime/AGENTS.md` | rails, lane order, gates, escalation ladders, provider assignment, prompt-authoring routing, safety gates |
-| 2 | `~/.codex/skills/seedance-prompt-en/` (2.0/default) and `~/.codex/skills/seedance25-prompt-en/` (explicit 2.5) | Versioned Seedance prompt spec and Runway UI operation; the 2.5 adapter reuses the shared helper |
-| 3 | `~/.codex/video-team-policies/` | spawn approval gate, Chrome operator model |
+| 1 | `~/Documents/Codex/video-team-runtime/AGENTS.md` | rails, lane order, default generation route (Higgsfield MCP, 2026-12-01), gates, escalation ladders, provider assignment, prompt-authoring routing, safety gates |
+| 2 | `~/.codex/skills/seedance25-prompt-en/` (2.5/default) and `~/.codex/skills/seedance-prompt-en/` (explicit 2.0) | Versioned Seedance prompt spec and (when `runway_ego` legacy/recovery is selected) Runway UI operation; the 2.5 adapter reuses the shared helper |
+| 3 | `~/.codex/video-team-policies/` | spawn approval gate, browser operator model |
 | 4 | `videodirector` | story, direction, quality bars — **never execution procedure** |
 
-Within rank 2's scope (Seedance UI and prompt spec), rank 2 wins over rank 1. Within rank 1's scope (rails, gates, safety), rank 1 wins. Do not restate a rule in two places; leave a pointer instead.
+Within rank 2's scope (Seedance prompt spec and legacy Runway UI), rank 2 wins over rank 1. Within rank 1's scope (rails, default Higgsfield MCP generation route, gates, safety), rank 1 wins. Do not restate a rule in two places; leave a pointer instead.
 
 Never write a rules copy inside a project folder. Project exceptions go in that project's `docs/project_overrides.md`, citing the clause number.
 
 ## Seedance execution authority
 
-Seedance prompt authoring and Runway UI operation follow the selected version skill: explicit Seedance 2.5 requests use `/Users/gnudas/.codex/skills/seedance25-prompt-en/`; explicit 2.0 and unversioned Seedance requests use `/Users/gnudas/.codex/skills/seedance-prompt-en/`. Do not load both for one block or add UI upload/click/queue/scheduler rules here.
+Default image/video generation uses **Higgsfield MCP** per `~/Documents/Codex/video-team-runtime/AGENTS.md` §1·§1.4·§2.3·§2.5 (credit-based scene-needed duration, owner-designated model only). Seedance prompt authoring (and legacy Runway UI operation when `runway_ego` is explicitly requested) follows the selected version skill: Seedance 2.5/default uses `/Users/gnudas/.codex/skills/seedance25-prompt-en/`; explicit 2.0 uses `/Users/gnudas/.codex/skills/seedance-prompt-en/`. Do not load both for one block or add UI upload/click/queue/scheduler rules here.
 
 ## Gongnyang image-prompt compiler default — 2026-07-12
 

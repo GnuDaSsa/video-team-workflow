@@ -650,11 +650,12 @@ def gate_check(project: Path, lane: str) -> tuple[bool, str]:
             return False, ('WAIT_SEEDANCE_USER_ACTION: '
                            f'{recovery.get("required_user_action") or "exact user action is missing"}')
         released = preprod.released_blocks(project)
+        provider = generation_settings.project_provider(project)
         if not released:
             return True, ('OK_SHELF_AUTHORING: write preprod/04_shelf/<BLOCK>/prompt.txt from brief.md, run '
                           'preprod shelf-lock, then ask the user once to release the shelf. '
-                          'SHELF_NOT_RELEASED: no Runway operation yet.')
-        return True, ('OK_PRODUCTION_COPY_PASTE_ONLY: released shelf blocks ' + ','.join(released)
+                          f'SHELF_NOT_RELEASED: no {provider} production yet.')
+        return True, (f'OK_PRODUCTION_COPY_PASTE_ONLY ({provider}): released shelf blocks ' + ','.join(released)
                       + '. Run preprod shelf-verify before each block; never edit a released prompt.')
     if lane == 'seedance':
         recovery = _seedance_recovery(project)

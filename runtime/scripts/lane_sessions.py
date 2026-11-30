@@ -65,12 +65,21 @@ LIVE_RUNWAY_HELPER = (_REPO_RUNWAY_HELPER if _REPO_RUNWAY_HELPER.is_file()
 EGO_CLI = Path.home() / '.local/bin/ego-browser'
 
 
-def browser_stack_problem(route_key: str) -> str:
-    """'' when the browser stack for this route is migrated to ego lite, else the refusal."""
+def browser_stack_problem(route_key: str, provider: str | None = None) -> str:
+    """'' when the browser stack for this route is ready, else the refusal.
+
+    Higgsfield MCP (`higgsfield_mcp`) runs through the MCP tool, not ego lite or Runway.
+    Higgsfield Web Unlimited (`higgsfield_web`) uses ego lite (`ego-browser`), not the Runway helper.
+    Runway (`runway_ego` or legacy None) requires ego lite + ego-migrated Runway helper.
+    """
     if route_key not in GUI_ROUTES:
+        return ''
+    if provider == 'higgsfield_mcp' and route_key in RUNWAY_ROUTES:
         return ''
     if not EGO_CLI.is_file():
         return f'EGO_BROWSER_UNAVAILABLE: {EGO_CLI} missing (ego lite onboarding)'
+    if provider == 'higgsfield_web' and route_key in RUNWAY_ROUTES:
+        return ''
     if route_key in RUNWAY_ROUTES:
         try:
             text = LIVE_RUNWAY_HELPER.read_text(encoding='utf-8')
@@ -221,6 +230,45 @@ Aside, Chrome, Safari, Computer Use or osascript; never touch the user's own ego
 CAPTCHA or 2FA: `ego_bridge.py handoff --reason ...`, then NEEDS_USER with that exact action.
 ego lite not reachable (`ego-browser ready` fails): PARTIAL, reason_code BROWSER_UNAVAILABLE.
 """
+
+
+def higgsfield_mcp_production_prompt(project: Path, blocks: list[str], remaining: list[str], route: dict) -> str:
+    return f"""# Higgsfield MCP video production — released shelf blocks {', '.join(blocks)}
+
+Model/effort: {route.get('model') or 'user default'} / {route.get('reasoning_effort') or 'user default'}.
+Project: {project}
+Provider route: `higgsfield_mcp` (official Higgsfield MCP `higgsfield`, `https://mcp.higgsfield.ai/mcp`, credits).
+Blocks for THIS session, in order: {', '.join(blocks)}
+Left for later (do not start them): {', '.join(remaining) or 'none'}
+
+Rules (AGENTS.md §1·§1.4·§2.5):
+1. Verify every block first: `video-codex-runtime preprod shelf-verify --project {project} --block <B>`.
+   Never edit, shorten, or translate a released prompt (if MAGI-2 is used, adapt `@ImageN` to `Image N` only in the MCP call payload while leaving the shelf file untouched).
+2. Use ONLY the owner-designated Higgsfield model declared in `preprod/04_shelf/<B>/settings.json` / user instruction. Never run unrequested comparison generations across other models.
+3. Credit-based duration (§1.4): submit only the block's locked `duration_sec` (needed shot sum >= model min, 4s for MAGI-2 / Seedance 2.5).
+4. Upload required approved references via Higgsfield MCP `media_import_url` (or MCP media import) and pass the returned IDs.
+5. Download each completed video, verify bytes/duration/codec via `ffprobe`, ingest via
+   `python3 /Users/gnudas/Documents/Codex/video-team-runtime/runtime/scripts/media_registry.py ingest --project {project} --file <file> --kind video --state candidate --work-item-id <B> --origin-lane seedance --provider higgsfield_mcp:<model> --prompt-hash <sha>`,
+   then record via `video-codex-runtime record-mcp-output --project {project} --block <B> --model <model> --asset-id <AST_...> [--job-id <id>]`.
+6. Do NOT open Runway, Aside, Chrome, or ego lite for Higgsfield MCP generation. If the `higgsfield` MCP tool is unavailable in this session, return `PARTIAL` with `reason_code: OTHER` asking the director (MCP-connected session) to run generation.
+{result_contract(project, 'seedance')}"""
+
+
+def higgsfield_web_production_prompt(project: Path, blocks: list[str], remaining: list[str], route: dict) -> str:
+    return f"""# Higgsfield Web Unlimited video production — released shelf blocks {', '.join(blocks)}
+
+Model/effort: {route.get('model') or 'user default'} / {route.get('reasoning_effort') or 'user default'}.
+Project: {project}
+Provider route: `higgsfield_web` (higgsfield.ai web Unlimited via ego lite `ego_bridge.py`).
+Blocks for THIS session, in order: {', '.join(blocks)}
+Left for later (do not start them): {', '.join(remaining) or 'none'}
+
+Rules (AGENTS.md §1·§2.5):
+1. Verify each block with `video-codex-runtime preprod shelf-verify --project {project} --block <B>`. Never edit a released prompt.
+2. Operate `https://higgsfield.ai` ONLY in this lane's own ego lite space (`python3 {BROWSER_BRIDGE} bind --project {project} --lane seedance --session-url <exact higgsfield.ai URL> --open`). Never use Aside, Chrome, Safari, Computer Use, or Runway helpers.
+3. Confirm free/Unlimited mode and owner-designated model before `ego_bridge.py submit-once --key <B>-a<attempt>`. Login/CAPTCHA/payment -> `ego_bridge.py handoff`, then `NEEDS_USER`.
+4. Download completed videos via `ego_bridge.py download`, verify via `ffprobe`, ingest into `media/06_videos_candidates_영상후보/` with `--provider higgsfield_web:<model>`, and record the output so `seedance_qc` can run.
+{result_contract(project, 'seedance')}"""
 
 
 def production_prompt(project: Path, blocks: list[str], remaining: list[str], route: dict) -> str:

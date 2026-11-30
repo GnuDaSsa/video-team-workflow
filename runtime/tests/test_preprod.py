@@ -313,7 +313,17 @@ class PreprodPipelineTests(unittest.TestCase):
         self.assertEqual((gate['action'], gate['gate']), ('ASK_USER', 'shelf_release'))
         preprod.release_shelf(self.project, ['B01'], '릴리스')
         nxt = self._next()
-        self.assertIn('video-codex-runtime produce --project', nxt['commands'][0])  # P5: produce loop
+        # Default generation_provider is higgsfield_mcp (owner 2026-12-01): P5 routes to Higgsfield MCP, not Runway produce.
+        self.assertEqual(nxt['action'], 'HIGGSFIELD_MCP_VIDEO_PRODUCTION')
+        self.assertIn('preprod shelf-verify --project', nxt['commands'][0])
+        # Switching explicitly to runway_ego restores the Runway produce loop.
+        with contextlib.redirect_stdout(io.StringIO()):
+            video_codex_runtime.set_provider_cmd(SimpleNamespace(project=str(self.project), provider='runway_ego'))
+        preprod.write_shelf_brief(self.project, 'B01')
+        preprod.lock_shelf(self.project, 'B01')
+        preprod.release_shelf(self.project, ['B01'], '런웨이 복구 릴리스')
+        nxt_rw = self._next()
+        self.assertIn('video-codex-runtime produce --project', nxt_rw['commands'][0])  # P5: legacy Runway produce loop
 
     def test_upload_bundle_from_shelf_pack_is_ordered_ascii_clones(self) -> None:
         self.lock_all()

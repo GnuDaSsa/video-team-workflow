@@ -1,5 +1,7 @@
 # Seedance 2.5 production branch
 
+> **Default generation route (`higgsfield_mcp`, owner 2026-12-01):** For projects using the runtime default `generation_provider=higgsfield_mcp`, run P5 via official **Higgsfield MCP** (`preprod shelf-verify` → upload refs via `media_import_url` → submit with the **owner-designated model** at the locked credit-based duration >=4 s → download & `ffprobe` → `media_registry.py ingest --provider higgsfield_mcp:<model>` → `video-codex-runtime record-mcp-output`). Never run unrequested comparison generations. The Runway ego lite procedure below applies **only** when `generation_provider=runway_ego` (legacy/recovery explicit choice).
+
 Use this document only for an attested package whose `provider_model` is exactly
 `Seedance 2.5` and whose `provider_skill` is `seedance25-prompt-en`. Production
 does not rewrite prompts.

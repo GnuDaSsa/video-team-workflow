@@ -23,9 +23,16 @@ silently migrate a generic Seedance or 2.0 job to this skill.
 ## Shared authority
 
 The current video-team runtime `AGENTS.md` continues to own rails, lane order,
+default generation route (**Higgsfield MCP** `higgsfield_mcp` since 2026-12-01;
+`higgsfield_web` / `runway_ego` only when explicitly selected),
 media registry, duration locks, safety, approvals, and spawn policy. This skill
-owns only the version-specific prompt and Runway production decisions. Keep one
-agent, one sequential lane, and one bound Runway page in the lane's own ego lite space.
+owns only the version-specific prompt and Runway production decisions. When
+running on `higgsfield_mcp` (default), P5 submits the attested shelf via
+Higgsfield MCP (credit-based duration >=4 s, owner-designated model only,
+`media_import_url` for refs, ~6,500-char prompt guideline, `media_registry.py`
+ingest + `record-mcp-output`). When `runway_ego` (legacy/recovery) is selected,
+keep one agent, one sequential lane, and one bound Runway page in the lane's own
+ego lite space.
 
 Do not copy the 2.0 shared contract wholesale: it includes deliberate 2.0 model
 and queue assumptions. Reuse only the version-neutral creative adapters when

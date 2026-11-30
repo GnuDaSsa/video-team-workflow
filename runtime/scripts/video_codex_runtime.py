@@ -30,22 +30,158 @@ RUNTIME = Path('/Users/gnudas/Documents/Codex/video-team-runtime/runtime')
 TEMPLATES = Path(__file__).resolve().parents[1] / 'templates'
 # Rules (AGENTS.md), session_policy.json and pre-2026-11-10 project symlinks stay on the local disk.
 PROJECT_ROOT = HOME / 'Documents' / 'Codex' / 'video-team-runtime'
-# 2026-11-10: the local disk was 93% full, so project folders (all media) live on the external
-# SSD volume `gnudas-ssd` (a separate APFS volume next to the Time Machine volume).
-PROJECTS_HOME = Path(os.environ.get('VIDEO_TEAM_PROJECTS_ROOT', '/Volumes/gnudas-ssd/video-team/projects'))
+# 2026-11-13: projects in production live on the internal disk (ACTIVE). 2026-11-12 macOS started
+# refusing terminal access to the external SSD (EPERM while still mounted), which killed every
+# lane at once. Finished projects are moved to the SSD (ARCHIVE) with `archive`; `unarchive`
+# brings one back. Env VIDEO_TEAM_PROJECTS_ROOT keeps its meaning: where `init` creates projects.
+PROJECTS_HOME = Path(os.environ.get('VIDEO_TEAM_PROJECTS_ROOT',
+                                    str(HOME / 'Documents' / 'Codex' / 'vt-local')))
+ARCHIVE_HOME = Path(os.environ.get('VIDEO_TEAM_ARCHIVE_ROOT', '/Volumes/gnudas-ssd/video-team/projects'))
+
+
+def _listdir_safe(root: Path) -> list[Path]:
+    """List a projects root; an unmounted or TCC-blocked SSD (EPERM) must not crash the runtime."""
+    try:
+        return sorted(root.iterdir()) if root.is_dir() else []
+    except OSError:
+        return []
 
 
 def project_dirs() -> list[Path]:
-    """Every real project folder: SSD first, then any project not yet moved off the local root."""
+    """Every real project folder: active (local) first, then the SSD archive, then legacy local."""
     found: dict[str, Path] = {}
-    for root in (PROJECTS_HOME, PROJECT_ROOT):
-        if not root.is_dir():
-            continue
-        for p in sorted(root.iterdir()):
-            # legacy local entries are symlinks to the SSD copy; count each project once
-            if p.is_dir() and not p.is_symlink() and (p / 'state.json').exists():
-                found.setdefault(p.name, p)
+    for root in (PROJECTS_HOME, ARCHIVE_HOME, PROJECT_ROOT):
+        for p in _listdir_safe(root):
+            try:
+                # runtime-root entries are symlinks to the real copy; count each project once
+                if p.is_dir() and not p.is_symlink() and (p / 'state.json').exists():
+                    found.setdefault(p.name, p)
+            except OSError:
+                continue
     return [found[k] for k in sorted(found)]
+
+
+_TEXT_SUFFIXES = {'.json', '.jsonl', '.md', '.txt', '.csv', '.sh', '.py', '.yaml', '.yml', '.log', '.html'}
+
+
+def _rewrite_project_paths(project: Path, old: str, new: str) -> dict:
+    """Replace the old absolute project prefix in text files and the asset registry."""
+    files = 0
+    for f in project.rglob('*'):
+        try:
+            if not f.is_file() or f.is_symlink() or f.suffix.lower() not in _TEXT_SUFFIXES:
+                continue
+            if f.stat().st_size > 50_000_000:
+                continue
+            s = f.read_text(encoding='utf-8')
+        except (OSError, UnicodeDecodeError):
+            continue
+        if old in s:
+            f.write_text(s.replace(old, new), encoding='utf-8')
+            files += 1
+    rows = 0
+    db = project / 'asset_registry.sqlite'
+    if db.exists():
+        import sqlite3
+        conn = sqlite3.connect(str(db))
+        try:
+            for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+                cols = [r[1] for r in conn.execute(f'PRAGMA table_info("{table}")') if (r[2] or '').upper() == 'TEXT']
+                for col in cols:
+                    cur = conn.execute(f'UPDATE "{table}" SET "{col}"=replace("{col}", ?, ?) WHERE instr("{col}", ?) > 0',
+                                       (old, new, old))
+                    rows += cur.rowcount
+            conn.commit()
+        finally:
+            conn.close()
+    return {'text_files': files, 'registry_cells': rows}
+
+
+def _tree_signature(root: Path) -> tuple[int, int]:
+    count = size = 0
+    for f in root.rglob('*'):
+        if f.is_file() and not f.is_symlink():
+            count += 1
+            size += f.stat().st_size
+    return count, size
+
+
+def _move_project(src: Path, dest_root: Path, *, force: bool) -> dict:
+    """Copy src under dest_root, verify, rewrite paths, relink the runtime root, then drop src."""
+    import shutil
+    src = src.expanduser()
+    if src.is_symlink():
+        src = src.resolve()
+    if not (src / 'state.json').exists():
+        raise SystemExit(f'NOT_A_PROJECT: {src} has no state.json')
+    try:
+        dest_root.mkdir(parents=True, exist_ok=True)
+        list(dest_root.iterdir())
+    except OSError as exc:
+        raise SystemExit(f'DEST_UNAVAILABLE: {dest_root}: {exc}. If this is the SSD and it is mounted, '
+                         'macOS is blocking terminal access; retry after quitting Terminal or rebooting.')
+    if not force:
+        running = [o['lane'] for o in active_lane_owners(src)]
+        if running:
+            raise SystemExit(f'PROJECT_BUSY: lanes still running {running}; stop them or pass --force')
+    dest = dest_root / src.name
+    if dest.exists():
+        raise SystemExit(f'DEST_EXISTS: {dest}; refusing to overwrite')
+    shutil.copytree(src, dest, symlinks=True)
+    sig_src, sig_dest = _tree_signature(src), _tree_signature(dest)
+    if sig_src != sig_dest:
+        raise SystemExit(f'COPY_MISMATCH: src files/bytes {sig_src} != dest {sig_dest}; '
+                         f'source kept, partial copy left at {dest}')
+    # state.json may hold an unresolved spelling (e.g. /var vs /private/var); rewrite every spelling,
+    # longest first so a shorter prefix never rewrites inside an already-replaced longer one.
+    olds = {str(src)}
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        olds.add(str(json.loads((src / 'state.json').read_text(encoding='utf-8')).get('project') or src))
+    rewrite = {'text_files': 0, 'registry_cells': 0}
+    for old in sorted(olds, key=len, reverse=True):
+        for k, v in _rewrite_project_paths(dest, old, str(dest)).items():
+            rewrite[k] += v
+    link = PROJECT_ROOT / src.name
+    if link.is_symlink() or not link.exists():
+        if link.is_symlink():
+            link.unlink()
+        link.symlink_to(dest)
+    shutil.rmtree(src)
+    return {'from': str(src), 'to': str(dest), 'files': sig_dest[0], 'bytes': sig_dest[1],
+            'runtime_link': str(link), **rewrite}
+
+
+EDITS_HOME = HOME / 'Documents' / 'Codex' / 'edits'
+EDITS_ARCHIVE = Path(os.environ.get('VIDEO_TEAM_EDITS_ARCHIVE_ROOT', '/Volumes/gnudas-ssd/video-team/edits'))
+
+
+def _archive_edits(slug: str) -> dict:
+    """Move a local edits/<slug> folder to the SSD and leave a symlink in its place."""
+    import shutil
+    src = EDITS_HOME / slug
+    if src.is_symlink() or not src.is_dir():
+        return {'edits': f'skipped: {src} is not a local folder'}
+    dest = EDITS_ARCHIVE / slug
+    if dest.exists():
+        raise SystemExit(f'DEST_EXISTS: {dest}; refusing to overwrite')
+    shutil.copytree(src, dest, symlinks=True)
+    if _tree_signature(src) != _tree_signature(dest):
+        raise SystemExit(f'COPY_MISMATCH: edits {src} -> {dest}; source kept')
+    shutil.rmtree(src)
+    src.symlink_to(dest)
+    return {'edits': str(dest)}
+
+
+def archive_cmd(args) -> None:
+    result = _move_project(Path(args.project), ARCHIVE_HOME, force=args.force)
+    if args.edits:
+        result.update(_archive_edits(args.edits))
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+def unarchive_cmd(args) -> None:
+    print(json.dumps(_move_project(Path(args.project), PROJECTS_HOME, force=args.force),
+                     ensure_ascii=False, indent=2))
 CODEX = Path('/opt/homebrew/bin/codex')
 IMAGE_MAX_PARALLEL = 3
 STANDARD_I2V_MODE = 'standard_i2v'
@@ -160,12 +296,17 @@ def init_project(args) -> None:
     generation_mode = getattr(args, 'mode', NO_I2V_MODE)
     if generation_mode not in GENERATION_MODES:
         raise SystemExit(f'unknown generation mode {generation_mode}; valid={GENERATION_MODES}')
+    generation_provider = getattr(args, 'provider', None) or generation_settings.DEFAULT_GENERATION_PROVIDER
+    if generation_provider not in generation_settings.GENERATION_PROVIDERS:
+        raise SystemExit(
+            f'unknown generation provider {generation_provider}; valid={generation_settings.GENERATION_PROVIDERS}')
     slug = slugify(args.slug or args.brief[:40] or 'video-project')
-    if not PROJECTS_HOME.is_dir():
-        raise SystemExit(f'PROJECTS_SSD_NOT_MOUNTED: {PROJECTS_HOME} is missing. Connect the external SSD '
-                         '(volume gnudas-ssd) and retry; do not create the project on the local disk.')
+    PROJECTS_HOME.mkdir(parents=True, exist_ok=True)
     project = PROJECTS_HOME / f'{now()}_{slug}'
     project.mkdir(exist_ok=False)
+    link = PROJECT_ROOT / project.name
+    if PROJECT_ROOT.is_dir() and PROJECTS_HOME.resolve() != PROJECT_ROOT.resolve() and not link.exists():
+        link.symlink_to(project)
     for lane in LANES:
         (project / 'lanes' / lane).mkdir(parents=True, exist_ok=True)
     for q in QUEUES:
@@ -183,6 +324,7 @@ def init_project(args) -> None:
         'runtime': 'codex-app-delegated-video-team-sequential',
         'workflow_version': '2026-07-31-sequential-media-v4',
         'generation_mode': generation_mode,
+        'generation_provider': generation_provider,
         'media_schema_version': media_registry.MEDIA_SCHEMA_VERSION,
         'project_phase': 'intake',
         'lanes': {lane: {'status': 'PENDING'} for lane in LANES},
@@ -202,6 +344,7 @@ def init_project(args) -> None:
         'computer_use_owner': None,
         'sequential_agent_mode': True,
         'generation_mode': generation_mode,
+        'generation_provider': generation_provider,
         'visual_generation_strategy': {
             'mode': generation_mode,
             'per_cut_styleframes': generation_mode == STANDARD_I2V_MODE,
@@ -243,6 +386,7 @@ def init_project(args) -> None:
             'music_first': True,
             'block_map_required': True,
             'seedance_primary': True,
+            'default_generation_provider': generation_provider,
             'no_raw_stills_in_final': True,
             'project_wide_lock': False,
             'block_stage_lock': True,
@@ -267,6 +411,7 @@ def init_project(args) -> None:
         'project': str(project),
         'brief': str(project / 'brief.md'),
         'generation_mode': generation_mode,
+        'generation_provider': generation_provider,
     })
     if getattr(args, 'preprod', False):
         import preprod
@@ -353,6 +498,135 @@ def set_mode(args) -> None:
     }, ensure_ascii=False, indent=2))
 
 
+def set_provider_cmd(args) -> None:
+    """Explicitly switch a project's generation provider route (higgsfield_mcp|higgsfield_web|runway_ego)."""
+    project = Path(args.project).expanduser().resolve()
+    provider = args.provider
+    if provider not in generation_settings.GENERATION_PROVIDERS:
+        raise SystemExit(
+            f'unknown generation provider {provider}; valid={generation_settings.GENERATION_PROVIDERS}')
+    manifest_path, state_path = project / 'manifest.json', project / 'state.json'
+    manifest = json.loads(read(manifest_path) or '{}')
+    state = json.loads(read(state_path) or '{}')
+    previous = generation_settings.project_provider(project)
+    manifest['generation_provider'] = provider
+    manifest.setdefault('global_rules', {})['default_generation_provider'] = provider
+    state['generation_provider'] = provider
+    write_json(manifest_path, manifest)
+    write_json(state_path, state)
+    # Keep duration lock change_policy aligned with billing mode without wiping existing overrides.
+    lock_path = generation_settings.duration_lock_path(project)
+    if lock_path.is_file():
+        lock = json.loads(read(lock_path) or '{}')
+        credit_mode = generation_settings.is_credit_based(project)
+        lock['billing_mode'] = 'credits' if credit_mode else 'unlimited'
+        lock['change_policy'] = (generation_settings.CREDIT_CHANGE_POLICY if credit_mode
+                                 else generation_settings.CHANGE_POLICY)
+        if not credit_mode and lock.get('default_duration_sec') is None and not (lock.get('block_overrides') or {}):
+            lock['default_duration_sec'] = generation_settings.DEFAULT_DURATION_SEC
+            lock['source'] = 'workflow_default:seedance_15s'
+        lock['updated_at'] = dt.datetime.now().astimezone().isoformat(timespec='seconds')
+        write_json(lock_path, lock)
+    append_jsonl(project / 'queues' / 'planning_queue.jsonl', {
+        'ts': dt.datetime.now().isoformat(),
+        'event': 'GENERATION_PROVIDER_CHANGED',
+        'from': previous,
+        'to': provider,
+    })
+    print(json.dumps({
+        'project': str(project),
+        'from': previous,
+        'to': provider,
+        'billing_mode': 'credits' if generation_settings.is_credit_based(project) else 'unlimited',
+    }, ensure_ascii=False, indent=2))
+
+
+def record_mcp_output_cmd(args) -> None:
+    """Record a verified Higgsfield MCP image/video candidate into project state and review queues."""
+    project = Path(args.project).expanduser().resolve()
+    asset = media_registry.get_asset(project, args.asset_id)
+    path = Path(asset['current_path'])
+    if not path.is_file() or media_registry.sha256(path) != asset['sha256']:
+        raise SystemExit(f'ASSET_FILE_MISSING_OR_HASH_MISMATCH: {args.asset_id}')
+    ts = dt.datetime.now().astimezone().isoformat(timespec='seconds')
+    if args.block:
+        if asset['kind'] != 'video':
+            raise SystemExit(f'EXPECTED_VIDEO_ASSET: {args.asset_id} is {asset["kind"]}')
+        if preprod.is_preprod_project(project):
+            errors = preprod.verify_shelf(project, args.block)
+            if errors:
+                raise SystemExit('SHELF_VERIFY_FAILED: ' + '; '.join(errors))
+        state_path = project / 'state.json'
+        state = json.loads(read(state_path) or '{}')
+        jobs = list(state.get('provider_jobs') or [])
+        entry = {
+            'block_id': args.block,
+            'provider': 'higgsfield_mcp',
+            'model': args.model,
+            'job_id': args.job_id or None,
+            'asset_id': args.asset_id,
+            'path': str(path),
+            'sha256': asset['sha256'],
+            'downloaded': True,
+            'recorded_at': ts,
+        }
+        jobs.append(entry)
+        state['provider_jobs'] = jobs
+        write_json(state_path, state)
+        append_jsonl(project / 'queues' / 'seedance_review_queue.jsonl', {
+            'ts': ts,
+            'event': 'HIGGSFIELD_MCP_VIDEO_READY',
+            'block_id': args.block,
+            'asset_id': args.asset_id,
+            'path': str(path),
+            'sha256': asset['sha256'],
+            'provider': 'higgsfield_mcp',
+            'model': args.model,
+            'job_id': args.job_id or None,
+        })
+        all_done = False
+        if preprod.is_preprod_project(project):
+            released = preprod.released_blocks(project)
+            produced = lane_sessions.produced_blocks(project)
+            waiting = lane_sessions.undownloaded_jobs(project)
+            all_done = bool(released) and all(b in produced for b in released) and not waiting
+            lane_dir = project / 'lanes' / 'seedance'
+            status_obj = json.loads(read(lane_dir / 'status.json') or '{}')
+            status_obj.update({
+                'lane': 'seedance',
+                'status': 'DONE' if all_done else 'PARTIAL_DONE',
+                'dispatch_phase': 'production',
+                'provider': 'higgsfield_mcp',
+                'model': args.model,
+                'updated_at': ts,
+                'provider_jobs': jobs,
+            })
+            write_json(lane_dir / 'status.json', status_obj)
+            update_manifest_lane(project, 'seedance', status_obj)
+        print(json.dumps({
+            'ok': True, 'kind': 'video', 'block_id': args.block,
+            'asset_id': args.asset_id, 'all_released_done': all_done, 'entry': entry,
+        }, ensure_ascii=False, indent=2))
+        return
+    if asset['kind'] != 'image':
+        raise SystemExit(f'EXPECTED_IMAGE_ASSET: {args.asset_id} is {asset["kind"]}')
+    append_jsonl(project / 'queues' / 'image_review_queue.jsonl', {
+        'ts': ts,
+        'event': 'HIGGSFIELD_MCP_IMAGE_READY',
+        'ref_id': args.ref,
+        'asset_id': args.asset_id,
+        'path': str(path),
+        'sha256': asset['sha256'],
+        'provider': 'higgsfield_mcp',
+        'model': args.model,
+        'job_id': args.job_id or None,
+    })
+    print(json.dumps({
+        'ok': True, 'kind': 'image', 'ref_id': args.ref,
+        'asset_id': args.asset_id, 'provider': 'higgsfield_mcp', 'model': args.model,
+    }, ensure_ascii=False, indent=2))
+
+
 def seedance_phase(project: Path, requested: str = 'auto') -> str:
     """Resolve one sequential Seedance owner phase without starting anything."""
     if requested in {'prompting', 'production'}:
@@ -432,8 +706,30 @@ def _seedance_phase_contract(project: Path, phase: str, route: dict) -> str:
   `{project / 'lanes' / 'seedance' / 'prompting_handoff.json'}`.
 - Return the local handoff to the original session executor. Do not spawn a production owner.
 """
+    provider = generation_settings.project_provider(project)
+    if provider == generation_settings.PROVIDER_HIGGSFIELD_MCP:
+        return f"""
+# MODEL/PHASE CONTRACT — Video production (Higgsfield MCP)
+
+- This foreground owner is `{route['model'] or 'inherit_session'}` with `{route['reasoning_effort'] or 'session-selected'}` reasoning.
+- Provider route is `higgsfield_mcp` (official Higgsfield MCP `higgsfield`, `https://mcp.higgsfield.ai/mcp`).
+- Use only current `ATTESTED` / released shelf prompts (`preprod shelf-verify`). Never edit or shorten a released prompt.
+- Use ONLY the owner-designated Higgsfield model; never run unrequested comparison generations across other models.
+- Credit-based duration (AGENTS.md §1.4): generate only the locked scene-needed duration (>= model min, 4s for MAGI-2 / Seedance 2.5).
+- Upload approved reference images via `media_import_url` (or MCP media import), download completed videos, verify via `ffprobe`, ingest via `media_registry.py`, and run `video-codex-runtime record-mcp-output`.
+- Do NOT open Runway, Aside, Chrome, Safari, or ego lite for Higgsfield MCP generation.
+"""
+    if provider == generation_settings.PROVIDER_HIGGSFIELD_WEB:
+        return f"""
+# MODEL/PHASE CONTRACT — Video production (Higgsfield Web Unlimited via ego lite)
+
+- This foreground owner is `{route['model'] or 'inherit_session'}` with `{route['reasoning_effort'] or 'session-selected'}` reasoning.
+- Provider route is `higgsfield_web` (`https://higgsfield.ai` web Unlimited in this lane's own ego lite space via `{lane_sessions.BROWSER_BRIDGE}`).
+- Use only current `ATTESTED` / released shelf prompts (`preprod shelf-verify`). Never edit a released prompt.
+- Confirm free/Unlimited mode and owner-designated model before `ego_bridge.py submit-once`. Never use Aside, Chrome, Safari, Computer Use, or Runway helpers.
+"""
     return f"""
-# MODEL/PHASE CONTRACT — Seedance production only
+# MODEL/PHASE CONTRACT — Seedance production only (Runway legacy/recovery)
 
 - This foreground owner is `{route['model'] or 'inherit_session'}` with `{route['reasoning_effort'] or 'session-selected'}` reasoning.
 - Use only current `ATTESTED` prompt packages. Do not rewrite, improve, or silently replace a
@@ -594,8 +890,10 @@ def dispatch_lock():
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def owner_resource(lane: str, phase: str | None, route_key: str | None = None) -> str:
-    """'browser' lanes drive ego lite (Runway/Suno/Flow); 'local' lanes only read and write files.
+def owner_resource(lane: str, phase: str | None, route_key: str | None = None,
+                   provider: str | None = None) -> str:
+    """'browser' lanes drive ego lite (Suno/Flow/Higgsfield Web/Runway legacy); 'local' lanes run
+    locally or via Higgsfield MCP without occupying an ego lite browser slot.
     Unknown counts as browser: a misread owner must never let a second browser lane start."""
     key = route_key
     if not key:
@@ -603,6 +901,8 @@ def owner_resource(lane: str, phase: str | None, route_key: str | None = None) -
             key = model_routing.route_key(lane, None if phase in (None, 'lane') else phase)
         except ValueError:
             return 'browser'
+    if provider == generation_settings.PROVIDER_HIGGSFIELD_MCP and key in lane_sessions.RUNWAY_ROUTES:
+        return 'local'
     return 'browser' if key in lane_sessions.GUI_ROUTES else 'local'
 
 
@@ -643,22 +943,26 @@ def _dispatch(args) -> None:
         if getattr(args, 'parallel_browserless', False):
             raise SystemExit('PARALLEL_DISABLED: 2026-10-24 parallel lane sessions froze the 16GB Mac; '
                              'wait for the running owner, then dispatch')
-        resource = owner_resource(lane, phase)
+        provider = generation_settings.project_provider(project)
+        resource = owner_resource(lane, phase, provider=provider)
         if resource == 'browser' and lane_sessions.hold_active():
             raise SystemExit('PROVIDER_HOLD: a Runway automation/suspension warning stopped every browser lane: '
                              + json.dumps(lane_sessions.hold_active(), ensure_ascii=False)
                              + ' — the user handles it on screen, then `video-codex-runtime hold --clear '
                                '--approval-quote "<user words>"`')
-        stack_problem = lane_sessions.browser_stack_problem(route['route_key'])
+        stack_problem = lane_sessions.browser_stack_problem(route['route_key'], provider=provider)
         if stack_problem:
             raise SystemExit(stack_problem)
         # Machine-wide caps (owner 2026-11-24): up to BROWSER_LANE_CAP browser lanes, each in its own
-        # ego lite space, plus LOCAL_LANE_CAP local lane (QC, planning, prompting). Six sessions froze
+        # ego lite space, plus LOCAL_LANE_CAP local lane (QC, planning, prompting, MCP). Six sessions froze
         # the 16GB Mac on 2026-10-24, so the total stays bounded. Same project + same lane is one.
-        owners = [dict(o, project=str(p)) for p in project_dirs() for o in active_lane_owners(p)]
+        owners = [dict(o, project=str(p), provider=generation_settings.project_provider(p))
+                  for p in project_dirs() for o in active_lane_owners(p)]
         cap = lane_sessions.BROWSER_LANE_CAP if resource == 'browser' else lane_sessions.LOCAL_LANE_CAP
         same_lane = [o for o in owners if o['lane'] == lane and o['project'] == str(project)]
-        same_kind = [o for o in owners if owner_resource(o['lane'], o.get('phase'), o.get('route_key')) == resource]
+        same_kind = [o for o in owners
+                     if owner_resource(o['lane'], o.get('phase'), o.get('route_key'),
+                                       provider=o.get('provider')) == resource]
         if same_lane or len(same_kind) >= cap:
             raise SystemExit(
                 f'SEQUENTIAL_OWNER_EXISTS: {"this project lane is already running" if same_lane else f"{len(same_kind)} {resource} lane owner(s) running"} '
@@ -697,23 +1001,38 @@ def _dispatch(args) -> None:
         batch, remaining, harvest = [], [], []
         refill = []
         if lane == 'seedance' and phase == 'production' and preprod.is_preprod_project(project):
-            slots = getattr(args, 'slots', None) or lane_sessions.provider_slots(
-                project, preprod.generation(project)['model'])
-            busy_elsewhere = lane_sessions.account_busy_elsewhere(project, project_dirs())
-            batch, remaining = lane_sessions.production_batch(
-                project, preprod.released_blocks(project), getattr(args, 'blocks', None), slots=slots,
-                busy_elsewhere=len(busy_elsewhere))
-            if not batch:
-                harvest = lane_sessions.undownloaded_jobs(project)
-                if not harvest and remaining and busy_elsewhere:
-                    raise SystemExit('ACCOUNT_SLOTS_BUSY: the shared Runway account slots are held by other '
-                                     'projects: ' + ', '.join(busy_elsewhere))
-                if not harvest:
+            released = preprod.released_blocks(project)
+            if provider in (generation_settings.PROVIDER_HIGGSFIELD_MCP, generation_settings.PROVIDER_HIGGSFIELD_WEB):
+                req = getattr(args, 'blocks', None)
+                if req:
+                    unknown = [b for b in req if b not in released]
+                    if unknown:
+                        raise SystemExit(f'BLOCKS_NOT_RELEASED: {unknown}')
+                    batch = list(req)
+                else:
+                    done = lane_sessions.produced_blocks(project)
+                    batch = [b for b in released if b not in done]
+                if not batch:
                     raise SystemExit('SEEDANCE_NOTHING_LEFT: every released block is generated and downloaded; '
                                      'dispatch seedance_qc')
-                # the harvest frees slots: submit the next blocks in the same session
-                refill = remaining[:min(slots, len(harvest))]
-                remaining = remaining[len(refill):]
+            else:
+                slots = getattr(args, 'slots', None) or lane_sessions.provider_slots(
+                    project, preprod.generation(project)['model'])
+                busy_elsewhere = lane_sessions.account_busy_elsewhere(project, project_dirs())
+                batch, remaining = lane_sessions.production_batch(
+                    project, released, getattr(args, 'blocks', None), slots=slots,
+                    busy_elsewhere=len(busy_elsewhere))
+                if not batch:
+                    harvest = lane_sessions.undownloaded_jobs(project)
+                    if not harvest and remaining and busy_elsewhere:
+                        raise SystemExit('ACCOUNT_SLOTS_BUSY: the shared Runway account slots are held by other '
+                                         'projects: ' + ', '.join(busy_elsewhere))
+                    if not harvest:
+                        raise SystemExit('SEEDANCE_NOTHING_LEFT: every released block is generated and downloaded; '
+                                         'dispatch seedance_qc')
+                    # the harvest frees slots: submit the next blocks in the same session
+                    refill = remaining[:min(slots, len(harvest))]
+                    remaining = remaining[len(refill):]
         elif lane == 'seedance' and phase == 'production':
             attested = _attested_seedance_packs(project)
             recovery = json.loads(read(lane_dir / 'recovery_state.json') or '{}')
@@ -726,11 +1045,19 @@ def _dispatch(args) -> None:
         previous = lane_dir / lane_sessions.RESULT_NAME
         if previous.exists():
             previous.replace(lane_dir / (lane_sessions.RESULT_NAME + '.prev'))
-        prompt_path.write_text(
-            lane_sessions.production_prompt(project, batch, remaining, route) if batch
-            else lane_sessions.harvest_then_produce_prompt(project, harvest, refill, remaining, route) if refill
-            else lane_sessions.harvest_prompt(project, harvest, route) if harvest
-            else make_prompt(project, lane, phase), encoding='utf-8')
+        if batch and provider == generation_settings.PROVIDER_HIGGSFIELD_MCP:
+            prompt_text = lane_sessions.higgsfield_mcp_production_prompt(project, batch, remaining, route)
+        elif batch and provider == generation_settings.PROVIDER_HIGGSFIELD_WEB:
+            prompt_text = lane_sessions.higgsfield_web_production_prompt(project, batch, remaining, route)
+        elif batch:
+            prompt_text = lane_sessions.production_prompt(project, batch, remaining, route)
+        elif refill:
+            prompt_text = lane_sessions.harvest_then_produce_prompt(project, harvest, refill, remaining, route)
+        elif harvest:
+            prompt_text = lane_sessions.harvest_prompt(project, harvest, route)
+        else:
+            prompt_text = make_prompt(project, lane, phase)
+        prompt_path.write_text(prompt_text, encoding='utf-8')
         status = {
             'lane': lane, 'status': 'LAUNCHING',
             'launched_at': dt.datetime.now().isoformat(),
@@ -848,6 +1175,16 @@ def produce(args) -> None:
     project = Path(args.project).expanduser().resolve()
     if not preprod.is_preprod_project(project):
         raise SystemExit('PRODUCE_NEEDS_PREPROD_PROJECT: legacy projects use dispatch directly')
+    provider = generation_settings.project_provider(project)
+    if provider == generation_settings.PROVIDER_HIGGSFIELD_MCP:
+        raise SystemExit(
+            'PRODUCE_RUNWAY_ONLY: project uses generation_provider=higgsfield_mcp (credit-based MCP, not Runway Unlimited). '
+            'Run `preprod shelf-verify`, generate released blocks via Higgsfield MCP with the owner-designated model, '
+            'ingest via `media_registry.py`, and record via `video-codex-runtime record-mcp-output`.')
+    if provider == generation_settings.PROVIDER_HIGGSFIELD_WEB:
+        raise SystemExit(
+            'PRODUCE_RUNWAY_ONLY: project uses generation_provider=higgsfield_web. '
+            'Dispatch `video-codex-runtime dispatch --project <p> --lanes seedance --phase production` for ego lite higgsfield.ai.')
     model = preprod.generation(project)['model']
     slots = lane_sessions.provider_slots(project, model, args.credits)
     first = args.first_check_min or (6 if args.credits else 65 if model.startswith('Seedance 2.5') else 70)
@@ -1038,6 +1375,12 @@ def kill(args) -> None:
 def workflow(args) -> None:
     print(json.dumps({
         'workflow': 'Sequential Codex-only video team',
+        'default_generation_provider': generation_settings.DEFAULT_GENERATION_PROVIDER,
+        'generation_providers': {
+            generation_settings.PROVIDER_HIGGSFIELD_MCP: 'default: official Higgsfield MCP (credits, scene-needed duration >= model min, owner-designated model)',
+            generation_settings.PROVIDER_HIGGSFIELD_WEB: 'opt-in: higgsfield.ai web Unlimited via ego lite',
+            generation_settings.PROVIDER_RUNWAY_EGO: 'legacy/recovery opt-in: Runway Seedream/Seedance via ego lite + produce loop',
+        },
         'generation_modes': {
             STANDARD_I2V_MODE: 'per-cut source frames followed by I2V',
             NO_I2V_MODE: 'minimum reusable references; no per-cut frames; prompt-heavy native video',
@@ -1085,6 +1428,7 @@ def report(args) -> None:
     lines.append(f"[Codex Runtime] {project.name}")
     lines.append(f"project: {project}")
     lines.append(f"phase: {manifest.get('project_phase')}")
+    lines.append(f"generation_provider: {generation_settings.project_provider(project)}")
     lines.append(f"generation_mode: {manifest.get('generation_mode', STANDARD_I2V_MODE)}")
     lines.append(f"sequential_agent_mode: {manifest.get('sequential_agent_mode', True)}")
     lines.append("")
@@ -1213,12 +1557,15 @@ def gate_cmd(args) -> None:
 def next_cmd(args) -> None:
     project = Path(args.project).expanduser().resolve()
     result = lane_gates.next_actions(project)
+    provider = generation_settings.project_provider(project)
+    result['generation_provider'] = provider
     dispatch = []
     for lane in result.get('next_lanes') or []:
         phase = lane_phase(project, lane)
         dispatch.append(model_routing.resolve(lane, phase))
     result['default_execution'] = {
         'action': 'CONTINUE_IN_CURRENT_CONVERSATION',
+        'generation_provider': provider,
         'new_owner': False,
         'new_approval_for_role_change': False,
         'automatic_model_switch': False,
@@ -1234,27 +1581,76 @@ def next_cmd(args) -> None:
             if preprod.is_preprod_project(project) else None)
     if gate:
         result['default_execution'] = {
-            **gate, 'new_owner': False, 'new_approval_for_role_change': False, 'automatic_model_switch': False,
+            **gate, 'generation_provider': provider,
+            'new_owner': False, 'new_approval_for_role_change': False, 'automatic_model_switch': False,
             'dispatch_note': ('Director: ' + ('show the user the listed file(s), ask once, then record their words with the command.'
                                               if gate['action'] == 'ASK_USER' else 'lock this stage, then run next again.')),
         }
     elif lane_sessions.load_policy(PROJECT_ROOT):
         lanes = [row for row in dispatch if row['lane'] != 'director']
-        result['default_execution'] = {
-            'action': 'DISPATCH_LANE_SESSION' if lanes else 'DIRECTOR_IN_MAIN_THREAD',
-            'new_owner': bool(lanes),
-            'new_approval_for_role_change': False,
-            'automatic_model_switch': False,
-            'commands': [(f"video-codex-runtime produce --project {project}  # run in background; read the exit"
-                          if row['lane'] == 'seedance' and row['phase'] == 'production'
-                          and preprod.is_preprod_project(project) else
-                          f"video-codex-runtime dispatch --project {project} --lanes {row['lane']}"
-                          + (f" --phase {row['phase']}" if row['phase'] != 'lane' else '')
-                          + f" && video-codex-runtime wait --project {project} --lane {row['lane']}")
-                         for row in lanes[:1]],
-            'dispatch_note': ('Main thread = director. Start the next lane as its own session, wait, read only '
-                              'session_result.json, talk to the user. Do not do lane work in the main thread.'),
-        }
+        first = lanes[0] if lanes else None
+        if (first and provider == generation_settings.PROVIDER_HIGGSFIELD_MCP
+                and preprod.is_preprod_project(project)
+                and first['lane'].startswith('image_creator_') and first['phase'] == 'production'):
+            result['default_execution'] = {
+                'action': 'HIGGSFIELD_MCP_IMAGE_PRODUCTION',
+                'generation_provider': provider,
+                'lane': first['lane'],
+                'phase': 'production',
+                'new_owner': False,
+                'new_approval_for_role_change': False,
+                'automatic_model_switch': False,
+                'commands': [
+                    f"video-codex-runtime preprod check --project {project} --stage images  # generate pending refs via Higgsfield MCP (owner-designated image model, media_import_url for source_photos/sheets), ingest via media_registry.py --provider higgsfield_mcp:<model>, record via record-mcp-output, then dispatch image_qc",
+                ],
+                'dispatch_note': ('Default route = Higgsfield MCP (credits). Generate pending references with the '
+                                  'owner-designated model only (no comparison runs), upload source_photos/sheets via '
+                                  'media_import_url, register candidates in media/04_images_candidates_이미지후보/, then run image_qc.'),
+            }
+        elif (first and provider == generation_settings.PROVIDER_HIGGSFIELD_MCP
+              and preprod.is_preprod_project(project)
+              and first['lane'] == 'seedance' and first['phase'] == 'production'):
+            released = preprod.released_blocks(project)
+            done = lane_sessions.produced_blocks(project)
+            pending = [b for b in released if b not in done]
+            verify_cmds = [f"video-codex-runtime preprod shelf-verify --project {project} --block {b}"
+                           for b in (pending or released)]
+            verify_cmds.append(
+                f"video-codex-runtime record-mcp-output --project {project} --block <BLOCK> --model <owner_model> --asset-id <AST_ID>  # after Higgsfield MCP generate (media_import_url for refs, credit-based duration only), download+ffprobe, and media_registry.py ingest")
+            result['default_execution'] = {
+                'action': 'HIGGSFIELD_MCP_VIDEO_PRODUCTION',
+                'generation_provider': provider,
+                'lane': 'seedance',
+                'phase': 'production',
+                'released_blocks': released,
+                'pending_blocks': pending,
+                'new_owner': False,
+                'new_approval_for_role_change': False,
+                'automatic_model_switch': False,
+                'commands': verify_cmds,
+                'dispatch_note': ('Default route = Higgsfield MCP (credits, no 15s Runway Unlimited lock, no Runway produce loop). '
+                                  'Verify each released block with shelf-verify, import refs via media_import_url, generate ONLY with '
+                                  'the owner-designated model (no comparison runs), ingest into media/06_videos_candidates_영상후보/ '
+                                  'with media_registry.py, record via record-mcp-output, then dispatch seedance_qc.'),
+            }
+        else:
+            result['default_execution'] = {
+                'action': 'DISPATCH_LANE_SESSION' if lanes else 'DIRECTOR_IN_MAIN_THREAD',
+                'generation_provider': provider,
+                'new_owner': bool(lanes),
+                'new_approval_for_role_change': False,
+                'automatic_model_switch': False,
+                'commands': [(f"video-codex-runtime produce --project {project}  # run in background; read the exit"
+                              if row['lane'] == 'seedance' and row['phase'] == 'production'
+                              and preprod.is_preprod_project(project)
+                              and provider == generation_settings.PROVIDER_RUNWAY_EGO else
+                              f"video-codex-runtime dispatch --project {project} --lanes {row['lane']}"
+                              + (f" --phase {row['phase']}" if row['phase'] != 'lane' else '')
+                              + f" && video-codex-runtime wait --project {project} --lane {row['lane']}")
+                             for row in lanes[:1]],
+                'dispatch_note': ('Main thread = director. Start the next lane as its own session, wait, read only '
+                                  'session_result.json, talk to the user. Do not do lane work in the main thread.'),
+            }
     result['next_dispatch'] = dispatch
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
@@ -1336,11 +1732,40 @@ def main() -> None:
     p.add_argument('--slug', default='')
     p.add_argument('--brief', required=True)
     p.add_argument('--mode', choices=GENERATION_MODES, default=NO_I2V_MODE)
+    p.add_argument('--provider', choices=generation_settings.GENERATION_PROVIDERS,
+                   default=generation_settings.DEFAULT_GENERATION_PROVIDER,
+                   help='generation provider route: higgsfield_mcp (default), higgsfield_web (ego lite Unlimited), or runway_ego (legacy/recovery)')
     p.add_argument('--no-preprod', dest='preprod', action='store_false',
                    help='legacy rail without the fixed preprod/ stages (new projects use preprod by default)')
     p.add_argument('--author', choices=('claude', 'codex'), default='',
                    help='authoring mode chosen by the user; omit to ask at P0')
     p.set_defaults(func=init_project, preprod=True)
+
+    p = sub.add_parser('set-provider', help='switch a project between higgsfield_mcp (default), higgsfield_web, and runway_ego')
+    p.add_argument('--project', required=True)
+    p.add_argument('--provider', choices=generation_settings.GENERATION_PROVIDERS, required=True)
+    p.set_defaults(func=set_provider_cmd)
+
+    p = sub.add_parser('record-mcp-output', help='record a verified Higgsfield MCP image/video candidate into state and review queues')
+    p.add_argument('--project', required=True)
+    target = p.add_mutually_exclusive_group(required=True)
+    target.add_argument('--block', help='storyboard block ID (video output)')
+    target.add_argument('--ref', help='image reference ID (image output)')
+    p.add_argument('--model', required=True, help='owner-designated Higgsfield model actually used')
+    p.add_argument('--asset-id', required=True, help='registered asset_id from media_registry.py ingest')
+    p.add_argument('--job-id', default='', help='optional Higgsfield MCP job/request ID')
+    p.set_defaults(func=record_mcp_output_cmd)
+
+    p = sub.add_parser('archive', help='move a finished project from the local disk to the SSD archive (verified copy, paths rewritten)')
+    p.add_argument('--project', required=True)
+    p.add_argument('--force', action='store_true', help='move even if lanes are still marked running')
+    p.add_argument('--edits', default='', help='also move ~/Documents/Codex/edits/<slug> to the SSD')
+    p.set_defaults(func=archive_cmd)
+
+    p = sub.add_parser('unarchive', help='bring an archived SSD project back to the local disk to keep producing')
+    p.add_argument('--project', required=True)
+    p.add_argument('--force', action='store_true')
+    p.set_defaults(func=unarchive_cmd)
 
     p = sub.add_parser('set-mode', help='switch future unsubmitted blocks between standard I2V and No-I2V')
     p.add_argument('--project', required=True)
