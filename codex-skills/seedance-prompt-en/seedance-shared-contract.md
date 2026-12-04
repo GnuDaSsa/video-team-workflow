@@ -26,8 +26,9 @@ here instead of restating them.
 ## Duration lock
 
 Use the workflow-owned, attested project/block duration exactly.
-- **Unlimited plans and the 15-second packing floor are retired (owner 2026-12-05).** Focus 100% on shot quality: every block under dual MCP (`auto_mcp` / `runway_mcp` / `higgsfield_mcp`) uses the exact optimal duration the scene needs (`>= model min`: 4–30 s for Seedance 2.5 / MAGI-2 / `runway:*` / `higgsfield:*`, 5–15 s for Seedance 2.0), synced into `generation_duration_lock.json` on storyboard lock. Targeted clip repairs regenerate only the defective shot at its short length.
-Never shorten duration from a guessed UI value; choose duration deliberately for visual quality at storyboard lock. A single sustained shot is valid; 2+ planned shots only when causally related. Prompt line 1 and `duration_sec` name the same value.
+- **Track 1 — Credit-based dual MCP (`auto_mcp` / `runway_mcp` / `higgsfield_mcp`, default)**: **no 15-second lock floor**; every block uses the exact scene-optimal duration (`>= model min`: 4–30 s for Seedance 2.5 / MAGI-2 / `runway:*` / `higgsfield:*`, 5–15 s for Seedance 2.0), synced into `generation_duration_lock.json` on storyboard lock. Targeted clip repairs regenerate only the defective shot at its short length.
+- **Track 2 — Local manual Runway Unlimited (`runway_unlimited_manual`, web automation 0%)**: **15-second packing rule applies** (`15s` default lock; 4–14 s requires explicit `user:` or `brief:` lock override).
+Never shorten duration from a guessed UI value. A single sustained shot is valid; 2+ planned shots only when causally related. Prompt line 1 and `duration_sec` name the same value.
 
 ## Audio
 

@@ -500,7 +500,7 @@ def set_mode(args) -> None:
 
 
 def set_provider_cmd(args) -> None:
-    """Switch a project's MCP generation provider route (auto_mcp|runway_mcp|higgsfield_mcp)."""
+    """Switch a project between dual MCP (`auto_mcp`|`runway_mcp`|`higgsfield_mcp`) and local manual board (`runway_unlimited_manual`)."""
     project = Path(args.project).expanduser().resolve()
     provider = args.provider
     if provider not in generation_settings.GENERATION_PROVIDERS:
@@ -515,12 +515,17 @@ def set_provider_cmd(args) -> None:
     state['generation_provider'] = provider
     write_json(manifest_path, manifest)
     write_json(state_path, state)
-    # Keep duration lock aligned with quality-first credit-based policy without wiping overrides.
+    # Keep duration lock aligned: credits (no 15s rule) for MCP; unlimited (15s packing rule) for runway_unlimited_manual.
     lock_path = generation_settings.duration_lock_path(project)
+    credit_mode = generation_settings.is_credit_based(project)
     if lock_path.is_file():
         lock = json.loads(read(lock_path) or '{}')
-        lock['billing_mode'] = 'credits'
-        lock['change_policy'] = generation_settings.CREDIT_CHANGE_POLICY
+        lock['billing_mode'] = 'credits' if credit_mode else 'unlimited'
+        lock['change_policy'] = (generation_settings.CREDIT_CHANGE_POLICY if credit_mode
+                                 else generation_settings.CHANGE_POLICY)
+        if not credit_mode and lock.get('default_duration_sec') is None and not (lock.get('block_overrides') or {}):
+            lock['default_duration_sec'] = generation_settings.DEFAULT_DURATION_SEC
+            lock['source'] = 'workflow_default:seedance_15s'
         lock['updated_at'] = dt.datetime.now().astimezone().isoformat(timespec='seconds')
         write_json(lock_path, lock)
     append_jsonl(project / 'queues' / 'planning_queue.jsonl', {
@@ -533,7 +538,8 @@ def set_provider_cmd(args) -> None:
         'project': str(project),
         'from': previous,
         'to': provider,
-        'billing_mode': 'credits',
+        'billing_mode': 'credits' if credit_mode else 'unlimited',
+        'rule_15s_active': not credit_mode,
     }, ensure_ascii=False, indent=2))
 
 
@@ -782,6 +788,246 @@ def record_mcp_output_cmd(args) -> None:
     }, ensure_ascii=False, indent=2))
 
 
+def build_manual_board(project: Path, *, blocks: list[str] | None = None, output: Path | None = None) -> dict:
+    """Generate a local-only HTML preparation board for `runway_unlimited_manual` (web automation 0%).
+
+    Provides 1-click English prompt copy buttons, exact Runway settings (model/ratio/duration/audio/
+    Relaxed Mode), ordered reference PNG file paths + folder paths, and pre-checked prompt_lint notes.
+    Never opens or controls any browser.
+    """
+    import html as _html
+    project = Path(project).expanduser().resolve()
+    if not preprod.is_preprod_project(project):
+        raise SystemExit('MANUAL_BOARD_NEEDS_PREPROD_PROJECT')
+    released = preprod.released_blocks(project)
+    if not released:
+        raise SystemExit('SHELF_NOT_RELEASED: release P4 shelf blocks before building the manual board')
+    target_blocks = list(blocks) if blocks else released
+    unknown = [b for b in target_blocks if b not in released]
+    if unknown:
+        raise SystemExit(f'BLOCKS_NOT_RELEASED: {unknown}')
+
+    done = lane_sessions.produced_blocks(project)
+    cards = []
+    ref_dirs: set[str] = set()
+    all_lint: dict[str, list[dict]] = {}
+    for bid in target_blocks:
+        errs = preprod.verify_shelf(project, bid)
+        if errs:
+            raise SystemExit(f'SHELF_VERIFY_FAILED ({bid}): ' + '; '.join(errs))
+        sdir = preprod.shelf_dir(project, bid)
+        prompt_text = (sdir / 'prompt.txt').read_text(encoding='utf-8')
+        settings = json.loads((sdir / 'settings.json').read_text(encoding='utf-8'))
+        refs_doc = json.loads((sdir / 'refs.json').read_text(encoding='utf-8'))
+        refs = refs_doc.get('references') or []
+        for r in refs:
+            p = r.get('path')
+            if p:
+                ref_dirs.add(str(Path(p).parent))
+        warnings = preprod.lint_warnings(project, 'shelf', bid)
+        all_lint[bid] = warnings
+        cards.append({
+            'block_id': bid,
+            'done': bid in done,
+            'settings': settings,
+            'refs': refs,
+            'prompt': prompt_text,
+            'prompt_chars': len(prompt_text),
+            'lint_warnings': warnings,
+        })
+
+    board_path = Path(output).expanduser().resolve() if output else (project / 'lanes' / 'seedance' / 'manual_board.html')
+    board_path.parent.mkdir(parents=True, exist_ok=True)
+
+    card_html_parts = []
+    for c in cards:
+        bid = _html.escape(c['block_id'])
+        s = c['settings']
+        status_badge = '<span class="badge done">RECORDED</span>' if c['done'] else '<span class="badge pending">PENDING</span>'
+        lint_badge = (
+            f'<span class="badge warn">prompt_lint {len(c["lint_warnings"])}건 확인</span>'
+            if c['lint_warnings'] else '<span class="badge ok">prompt_lint CLEAN</span>'
+        )
+        ref_rows_html = []
+        for r in c['refs']:
+            tok = _html.escape(str(r.get('token') or ''))
+            role = _html.escape(str(r.get('role') or ''))
+            rpath = _html.escape(str(r.get('path') or ''))
+            rname = _html.escape(Path(str(r.get('path') or '')).name)
+            ref_rows_html.append(
+                f'<li><code>{tok}</code> ({role}) — <strong>{rname}</strong><br><code class="path">{rpath}</code></li>'
+            )
+        model_esc = _html.escape(str(s.get('model') or 'Seedance 2.5'))
+        ingest_cmd = _html.escape(
+            f'python3 /Users/gnudas/Documents/Codex/video-team-runtime/runtime/scripts/media_registry.py ingest '
+            f'--project {project} --file <다운로드.mp4> --kind video --state candidate '
+            f'--work-item-id {c["block_id"]} --origin-lane seedance '
+            f'--provider runway_unlimited_manual:{s.get("model") or "Seedance-2.5"}'
+        )
+        rec_cmd = _html.escape(
+            f'video-codex-runtime record-manual-output --project {project} '
+            f'--block {c["block_id"]} --model "{s.get("model") or "Seedance 2.5"}" --asset-id <AST_ID>'
+        )
+        card_html_parts.append(f'''
+<section class="card" id="block-{bid}">
+  <div class="card-head">
+    <h2>{bid} {status_badge} {lint_badge}</h2>
+    <button class="copy-btn" data-target="prompt-{bid}">영문 프롬프트 원클릭 복사 ({c["prompt_chars"]}자)</button>
+  </div>
+  <div class="settings">
+    <span><strong>Mode:</strong> Relaxed Mode (Unlimited · 수동)</span>
+    <span><strong>Model:</strong> {model_esc}</span>
+    <span><strong>Duration:</strong> {_html.escape(str(s.get("duration_sec")))}s (15초 룰)</span>
+    <span><strong>Ratio:</strong> {_html.escape(str(s.get("aspect_ratio")))}</span>
+    <span><strong>Resolution:</strong> {_html.escape(str(s.get("resolution")))}</span>
+    <span><strong>Audio:</strong> {_html.escape(str(s.get("audio")))}</span>
+  </div>
+  <h3>참조 이미지 (업로드 순서대로)</h3>
+  <ol class="refs">{''.join(ref_rows_html) or '<li>참조 없음</li>'}</ol>
+  <h3>영문 프롬프트 (수정 금지 · 그대로 붙여넣기)</h3>
+  <textarea id="prompt-{bid}" readonly rows="10">{_html.escape(c["prompt"])}</textarea>
+  <details><summary>다운로드 후 등록 명령 (ingest → record-manual-output)</summary>
+    <pre>{ingest_cmd}\n{rec_cmd}</pre>
+  </details>
+</section>''')
+
+    dirs_html = ''.join(f'<li><code>{_html.escape(d)}</code></li>' for d in sorted(ref_dirs))
+    html_doc = f'''<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Runway Unlimited 수동 준비 보드 — {_html.escape(project.name)}</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 1040px; margin: 24px auto; padding: 0 16px; background: #0f1115; color: #e8ecf1; }}
+  .banner {{ background: #18202c; border: 1px solid #30425c; border-radius: 10px; padding: 14px 18px; margin-bottom: 18px; }}
+  .card {{ background: #171a21; border: 1px solid #2b3140; border-radius: 12px; padding: 18px; margin-bottom: 18px; }}
+  .card-head {{ display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }}
+  .settings {{ display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0; font-size: 13px; color: #b9c5d6; }}
+  .badge {{ font-size: 11px; padding: 2px 8px; border-radius: 999px; margin-left: 6px; vertical-align: middle; }}
+  .badge.pending {{ background: #3b2f12; color: #f6c453; }}
+  .badge.done {{ background: #123826; color: #5ce09e; }}
+  .badge.ok {{ background: #133042; color: #6bc6ff; }}
+  .badge.warn {{ background: #4a2318; color: #ff8c6b; }}
+  .copy-btn {{ background: #2d6cdf; color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; }}
+  .copy-btn:hover {{ background: #3b7cf0; }}
+  textarea {{ width: 100%; background: #0c0e12; color: #e8ecf1; border: 1px solid #2c3444; border-radius: 8px; padding: 10px; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; box-sizing: border-box; }}
+  code.path {{ font-size: 11px; color: #8da2bf; }}
+  pre {{ background: #0c0e12; padding: 10px; border-radius: 8px; overflow-x: auto; font-size: 12px; }}
+</style>
+</head>
+<body>
+  <div class="banner">
+    <h1>Runway Unlimited 로컬 수동 준비 보드 (웹 자동화 0%)</h1>
+    <p><strong>프로젝트:</strong> <code>{_html.escape(str(project))}</code></p>
+    <p><strong>약관 준수 수칙:</strong> 1인 · 1기기 · 일반 브라우저 단일 탭 · 직렬 실행 · Relaxed Mode · 15초 룰 준수. 에이전트는 브라우저를 열거나 클릭·업로드하지 않습니다.</p>
+    <p><strong>참조 PNG 폴더:</strong></p>
+    <ul>{dirs_html or '<li>(참조 폴더 없음)</li>'}</ul>
+  </div>
+  {''.join(card_html_parts)}
+<script>
+document.querySelectorAll('.copy-btn').forEach(btn => {{
+  btn.addEventListener('click', async () => {{
+    const el = document.getElementById(btn.dataset.target);
+    if (!el) return;
+    await navigator.clipboard.writeText(el.value);
+    const orig = btn.textContent;
+    btn.textContent = '복사 완료!';
+    setTimeout(() => btn.textContent = orig, 1500);
+  }});
+}});
+</script>
+</body>
+</html>
+'''
+    board_path.write_text(html_doc, encoding='utf-8')
+    return {
+        'ok': True,
+        'provider': generation_settings.PROVIDER_RUNWAY_UNLIMITED_MANUAL,
+        'web_automation': False,
+        'board_html': str(board_path),
+        'ref_dirs': sorted(ref_dirs),
+        'blocks': target_blocks,
+        'pending_blocks': [b for b in target_blocks if b not in done],
+        'lint_warning_counts': {b: len(w) for b, w in all_lint.items()},
+    }
+
+
+def manual_board_cmd(args) -> None:
+    project = Path(args.project).expanduser().resolve()
+    out_path = Path(args.output).expanduser().resolve() if getattr(args, 'output', None) else None
+    result = build_manual_board(project, blocks=getattr(args, 'blocks', None), output=out_path)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+def record_manual_output_cmd(args) -> None:
+    """Record a manually downloaded Runway Unlimited video candidate into state and review queues."""
+    project = Path(args.project).expanduser().resolve()
+    asset = media_registry.get_asset(project, args.asset_id)
+    path = Path(asset['current_path'])
+    if not path.is_file() or media_registry.sha256(path) != asset['sha256']:
+        raise SystemExit(f'ASSET_FILE_MISSING_OR_HASH_MISMATCH: {args.asset_id}')
+    if asset['kind'] != 'video':
+        raise SystemExit(f'EXPECTED_VIDEO_ASSET: {args.asset_id} is {asset["kind"]}')
+    if preprod.is_preprod_project(project):
+        errors = preprod.verify_shelf(project, args.block)
+        if errors:
+            raise SystemExit('SHELF_VERIFY_FAILED: ' + '; '.join(errors))
+    ts = dt.datetime.now().astimezone().isoformat(timespec='seconds')
+    state_path = project / 'state.json'
+    state = json.loads(read(state_path) or '{}')
+    jobs = list(state.get('provider_jobs') or [])
+    entry = {
+        'block_id': args.block,
+        'provider': generation_settings.PROVIDER_RUNWAY_UNLIMITED_MANUAL,
+        'model': args.model,
+        'asset_id': args.asset_id,
+        'path': str(path),
+        'sha256': asset['sha256'],
+        'downloaded': True,
+        'manual_web_automation_zero': True,
+        'recorded_at': ts,
+    }
+    jobs.append(entry)
+    state['provider_jobs'] = jobs
+    write_json(state_path, state)
+    append_jsonl(project / 'queues' / 'seedance_review_queue.jsonl', {
+        'ts': ts,
+        'event': 'RUNWAY_UNLIMITED_MANUAL_VIDEO_READY',
+        'block_id': args.block,
+        'asset_id': args.asset_id,
+        'path': str(path),
+        'sha256': asset['sha256'],
+        'provider': generation_settings.PROVIDER_RUNWAY_UNLIMITED_MANUAL,
+        'model': args.model,
+    })
+    all_done = False
+    if preprod.is_preprod_project(project):
+        released = preprod.released_blocks(project)
+        produced = lane_sessions.produced_blocks(project)
+        waiting = lane_sessions.undownloaded_jobs(project)
+        all_done = bool(released) and all(b in produced for b in released) and not waiting
+        lane_dir = project / 'lanes' / 'seedance'
+        status_obj = json.loads(read(lane_dir / 'status.json') or '{}')
+        status_obj.update({
+            'lane': 'seedance',
+            'status': 'DONE' if all_done else 'READY_FOR_PRODUCTION',
+            'dispatch_phase': 'production',
+            'provider': generation_settings.PROVIDER_RUNWAY_UNLIMITED_MANUAL,
+            'model': args.model,
+            'produced_blocks': sorted(produced),
+            'pending_blocks': [b for b in released if b not in produced],
+            'updated_at': ts,
+            'provider_jobs': jobs,
+        })
+        write_json(lane_dir / 'status.json', status_obj)
+        update_manifest_lane(project, 'seedance', status_obj)
+    print(json.dumps({
+        'ok': True, 'kind': 'video', 'block_id': args.block,
+        'provider': generation_settings.PROVIDER_RUNWAY_UNLIMITED_MANUAL,
+        'asset_id': args.asset_id, 'all_released_done': all_done, 'entry': entry,
+    }, ensure_ascii=False, indent=2))
+
+
 def seedance_phase(project: Path, requested: str = 'auto') -> str:
     """Resolve one sequential Seedance owner phase without starting anything."""
     if requested in {'prompting', 'production'}:
@@ -862,6 +1108,17 @@ def _seedance_phase_contract(project: Path, phase: str, route: dict) -> str:
 - Return the local handoff to the original session executor. Do not spawn a production owner.
 """
     provider = generation_settings.project_provider(project)
+    if provider == generation_settings.PROVIDER_RUNWAY_UNLIMITED_MANUAL:
+        return f"""
+# MODEL/PHASE CONTRACT — Video production (Runway Unlimited Local Manual Board · web automation 0%)
+
+- This foreground owner is `{route['model'] or 'inherit_session'}` with `{route['reasoning_effort'] or 'session-selected'}` reasoning.
+- Provider route is `runway_unlimited_manual` (**web automation 0%** · 15-second Unlimited packing rule applies).
+- NEVER open, click, upload to, poll, or drive Runway web UI via ego lite, Aside, Chrome, Safari, Computer Use, or `produce`.
+- Run `video-codex-runtime manual-board --project {project}` to generate the verified HTML preparation board (`lanes/seedance/manual_board.html` with 1-click prompt copy, exact settings, and reference PNG paths) and hand it to the owner.
+- Owner manually uploads/generates/downloads in a regular browser (Relaxed Mode, 1 person · 1 device · single tab · serial).
+- After owner downloads each clip, verify via `ffprobe`, ingest via `media_registry.py --provider runway_unlimited_manual:<model>`, and record via `video-codex-runtime record-manual-output --project {project} --block <B> --model <model> --asset-id <AST_...>`.
+"""
     routing = mcp_credit_cycles.select_mcp_provider(
         project=project, runtime_root=PROJECT_ROOT, preferred_provider=provider)
     selected = routing.get('selected_provider') or provider
@@ -871,10 +1128,10 @@ def _seedance_phase_contract(project: Path, phase: str, route: dict) -> str:
 
 - This foreground owner is `{route['model'] or 'inherit_session'}` with `{route['reasoning_effort'] or 'session-selected'}` reasoning.
 - Provider route is `{provider}` (active MCP: `{selected}`, fallback MCP: `{fallback}`; summary: {routing.get('summary')}).
-- Runway MCP (`runwayml`, `https://mcp.runwayml.com/mcp`) and Higgsfield MCP (`higgsfield`, `https://mcp.higgsfield.ai/mcp`) are both credit-based; Unlimited browser paths are retired.
+- Runway MCP (`runwayml`, `https://mcp.runwayml.com/mcp`) and Higgsfield MCP (`higgsfield`, `https://mcp.higgsfield.ai/mcp`) are both credit-based; automated Runway browser paths are prohibited.
 - Focus 100% on shot quality: use only current `ATTESTED` / released shelf prompts (`preprod shelf-verify`), and never edit or shorten a released prompt.
 - Use ONLY the owner-designated model; never run unrequested comparison generations across providers or models.
-- Quality-first duration (AGENTS.md §1.4): generate only the scene-optimal locked duration (>= model min, 4s for Seedance 2.5 / MAGI-2 / `runway:*` / `higgsfield:*`, 5s for Seedance 2.0; never pack into 15s).
+- Credit-based duration (AGENTS.md §1.4): generate only the scene-optimal locked duration (>= model min, 4s for Seedance 2.5 / MAGI-2 / `runway:*` / `higgsfield:*`, 5s for Seedance 2.0; never pack into 15s).
 - If the active MCP runs out of credits on `auto_mcp`, record exhaustion via `mcp-cycles set` and switch to the fallback MCP; if both are exhausted (`MCP_CREDITS_EXHAUSTED`), stop cleanly without unapproved models or paid checkout.
 - Download completed videos, verify via `ffprobe`, ingest via `media_registry.py --provider <runway_mcp|higgsfield_mcp>:<model>`, and run `video-codex-runtime record-mcp-output --provider <runway_mcp|higgsfield_mcp> ...`.
 - Do NOT open Runway browser, Higgsfield web, Aside, Chrome, Safari, or ego lite for image/video generation.
@@ -1159,6 +1416,11 @@ def _dispatch(args) -> None:
         previous = lane_dir / lane_sessions.RESULT_NAME
         if previous.exists():
             previous.replace(lane_dir / (lane_sessions.RESULT_NAME + '.prev'))
+        if batch and provider == generation_settings.PROVIDER_RUNWAY_UNLIMITED_MANUAL:
+            raise SystemExit(
+                'MANUAL_BOARD_ONLY: project uses runway_unlimited_manual (web automation 0%). '
+                f'Run `video-codex-runtime manual-board --project {project}` to prepare the local HTML board '
+                'for owner manual generation, then record downloaded clips via `record-manual-output`.')
         if batch:
             routing = mcp_credit_cycles.select_mcp_provider(
                 project=project, runtime_root=PROJECT_ROOT, preferred_provider=provider)
@@ -1368,9 +1630,10 @@ def workflow(args) -> None:
         'workflow': 'Sequential Codex-only video team',
         'default_generation_provider': generation_settings.DEFAULT_GENERATION_PROVIDER,
         'generation_providers': {
-            generation_settings.PROVIDER_AUTO_MCP: 'default: quality-first dual MCP reset-cycle priority router (Runway MCP + Higgsfield MCP, soonest reset first with automatic credit-exhaustion fallback, scene-optimal duration >= model min, owner-designated model only)',
-            generation_settings.PROVIDER_RUNWAY_MCP: 'opt-in pinned: official Runway MCP (runwayml, https://mcp.runwayml.com/mcp, credits)',
+            generation_settings.PROVIDER_AUTO_MCP: 'default (Track 1): dual MCP reset-cycle priority router (Runway MCP + Higgsfield MCP, soonest reset first with automatic credit-exhaustion fallback, credit-based scene-optimal duration >= model min, owner-designated model only; Runway image P3 and voice/TTS/SFX always use official Runway MCP)',
+            generation_settings.PROVIDER_RUNWAY_MCP: 'opt-in pinned: official Runway MCP (runwayml, https://mcp.runwayml.com/mcp, credits; standard for Runway image & voice/TTS/SFX)',
             generation_settings.PROVIDER_HIGGSFIELD_MCP: 'opt-in pinned: official Higgsfield MCP (higgsfield, https://mcp.higgsfield.ai/mcp, credits)',
+            generation_settings.PROVIDER_RUNWAY_UNLIMITED_MANUAL: 'opt-in (Track 2): local manual Runway Unlimited preparation board (`manual-board`, web automation 0%, 15s packing rule; P3 images & Runway voice/TTS/SFX still use Runway MCP)',
         },
         'browser_lanes_non_mcp_only': ['music (Suno generate-only)', 'flow (Google Flow opt-in)'],
         'generation_modes': {
@@ -1602,13 +1865,94 @@ def next_cmd(args) -> None:
     elif lane_sessions.load_policy(PROJECT_ROOT):
         lanes = [row for row in dispatch if row['lane'] != 'director']
         first = lanes[0] if lanes else None
+        is_manual_p3 = (first and provider == generation_settings.PROVIDER_RUNWAY_UNLIMITED_MANUAL
+                        and preprod.is_preprod_project(project)
+                        and first['lane'].startswith('image_creator_') and first['phase'] == 'production')
+        is_manual_p5 = (first and provider == generation_settings.PROVIDER_RUNWAY_UNLIMITED_MANUAL
+                        and preprod.is_preprod_project(project)
+                        and first['lane'] == 'seedance' and first['phase'] == 'production')
         is_mcp_p3 = (first and generation_settings.is_mcp_provider(provider)
                      and preprod.is_preprod_project(project)
                      and first['lane'].startswith('image_creator_') and first['phase'] == 'production')
         is_mcp_p5 = (first and generation_settings.is_mcp_provider(provider)
                      and preprod.is_preprod_project(project)
                      and first['lane'] == 'seedance' and first['phase'] == 'production')
-        if (is_mcp_p3 or is_mcp_p5) and mcp_routing and not mcp_routing.get('ok'):
+        if is_manual_p3:
+            # Owner 2026-12-05 01:08: Runway image (P3) and voice/TTS/SFX ALWAYS use official Runway MCP.
+            rw_routing = mcp_credit_cycles.select_mcp_provider(
+                project=project, runtime_root=PROJECT_ROOT,
+                preferred_provider=generation_settings.PROVIDER_RUNWAY_MCP)
+            result['mcp_routing'] = rw_routing
+            if not rw_routing.get('ok'):
+                rc = rw_routing.get('reason_code') or 'MCP_CREDITS_EXHAUSTED'
+                result['default_execution'] = {
+                    'action': rc,
+                    'generation_provider': provider,
+                    'lane': first['lane'],
+                    'phase': 'production',
+                    'blocked': True,
+                    'reason_code': rc,
+                    'selected_provider': None,
+                    'fallback_provider': None,
+                    'mcp_routing': rw_routing,
+                    'new_owner': False,
+                    'new_approval_for_role_change': False,
+                    'automatic_model_switch': False,
+                    'commands': [f"video-codex-runtime mcp-cycles show --project {project}"],
+                    'dispatch_note': rw_routing.get('summary') or rc,
+                }
+            else:
+                result['default_execution'] = {
+                    'action': 'RUNWAY_MCP_IMAGE_PRODUCTION',
+                    'generation_provider': provider,
+                    'selected_provider': generation_settings.PROVIDER_RUNWAY_MCP,
+                    'selected_mcp_server': 'runwayml',
+                    'fallback_provider': None,
+                    'mcp_routing': rw_routing,
+                    'lane': first['lane'],
+                    'phase': 'production',
+                    'new_owner': False,
+                    'new_approval_for_role_change': False,
+                    'automatic_model_switch': False,
+                    'commands': [
+                        f"video-codex-runtime preprod check --project {project} --stage images  # Runway P3 images always use official Runway MCP (runwayml, owner-designated model), ingest via media_registry.py --provider runway_mcp:<model>, record via record-mcp-output --provider runway_mcp, then dispatch image_qc",
+                    ],
+                    'dispatch_note': (
+                        'Runway image (P3) & voice/TTS/SFX always use official Runway MCP (`runwayml`) even on '
+                        '`runway_unlimited_manual` projects (owner 2026-12-05 01:08). Generate pending references with '
+                        'the owner-designated model only, ingest, record via record-mcp-output --provider runway_mcp, '
+                        'then run image_qc.'
+                    ),
+                }
+        elif is_manual_p5:
+            released = preprod.released_blocks(project)
+            done = lane_sessions.produced_blocks(project)
+            pending = [b for b in released if b not in done]
+            result['default_execution'] = {
+                'action': 'RUNWAY_UNLIMITED_MANUAL_BOARD',
+                'generation_provider': provider,
+                'web_automation': False,
+                'rule_15s_active': True,
+                'lane': 'seedance',
+                'phase': 'production',
+                'released_blocks': released,
+                'pending_blocks': pending,
+                'new_owner': False,
+                'new_approval_for_role_change': False,
+                'automatic_model_switch': False,
+                'commands': [
+                    f"video-codex-runtime manual-board --project {project}",
+                    f"video-codex-runtime record-manual-output --project {project} --block <BLOCK> --model <owner_model> --asset-id <AST_ID>  # after owner manually uploads/generates in regular browser Relaxed Mode (15s rule, single tab, serial), downloads+ffprobe, and media_registry.py ingest --provider runway_unlimited_manual:<model>",
+                ],
+                'dispatch_note': (
+                    'Track 2 = runway_unlimited_manual (web automation 0%, 15s packing rule active). '
+                    'Run `manual-board` to generate lanes/seedance/manual_board.html (1-click English prompt copy + '
+                    'exact settings + reference PNG paths) and hand it to the owner. Owner manually runs Runway '
+                    'Relaxed Mode in a regular browser (1 person · 1 device · single tab · serial), downloads clips, '
+                    'then ingest via media_registry.py and record via record-manual-output before seedance_qc.'
+                ),
+            }
+        elif (is_mcp_p3 or is_mcp_p5) and mcp_routing and not mcp_routing.get('ok'):
             rc = mcp_routing.get('reason_code') or 'MCP_CREDITS_EXHAUSTED'
             action = 'MCP_CYCLE_CONFIG_REQUIRED' if rc == 'CYCLE_CONFIG_REQUIRED' else rc
             result['default_execution'] = {
@@ -1804,17 +2148,30 @@ def main() -> None:
     p.add_argument('--mode', choices=GENERATION_MODES, default=NO_I2V_MODE)
     p.add_argument('--provider', choices=generation_settings.GENERATION_PROVIDERS,
                    default=generation_settings.DEFAULT_GENERATION_PROVIDER,
-                   help='generation provider route: auto_mcp (default: Runway+Higgsfield MCP reset-cycle priority), runway_mcp, or higgsfield_mcp')
+                   help='generation provider route: auto_mcp (default dual MCP), runway_mcp, higgsfield_mcp, or runway_unlimited_manual (local manual board, web automation 0%, 15s rule)')
     p.add_argument('--no-preprod', dest='preprod', action='store_false',
                    help='legacy rail without the fixed preprod/ stages (new projects use preprod by default)')
     p.add_argument('--author', choices=('claude', 'codex'), default='',
                    help='authoring mode chosen by the user; omit to ask at P0')
     p.set_defaults(func=init_project, preprod=True)
 
-    p = sub.add_parser('set-provider', help='switch a project between auto_mcp (default), runway_mcp, and higgsfield_mcp')
+    p = sub.add_parser('set-provider', help='switch a project between auto_mcp (default), runway_mcp, higgsfield_mcp, and runway_unlimited_manual')
     p.add_argument('--project', required=True)
     p.add_argument('--provider', choices=generation_settings.GENERATION_PROVIDERS, required=True)
     p.set_defaults(func=set_provider_cmd)
+
+    p = sub.add_parser('manual-board', help='generate local HTML preparation board (1-click copy + ref PNG paths; web automation 0%) for runway_unlimited_manual')
+    p.add_argument('--project', required=True)
+    p.add_argument('--blocks', nargs='+', default=None, help='optional subset of released block IDs')
+    p.add_argument('--output', default='', help='optional output HTML path (default: lanes/seedance/manual_board.html)')
+    p.set_defaults(func=manual_board_cmd)
+
+    p = sub.add_parser('record-manual-output', help='record a manually downloaded Runway Unlimited video candidate into state and review queues')
+    p.add_argument('--project', required=True)
+    p.add_argument('--block', required=True, help='storyboard block ID (video output)')
+    p.add_argument('--model', required=True, help='owner-designated Runway model actually used')
+    p.add_argument('--asset-id', required=True, help='registered asset_id from media_registry.py ingest')
+    p.set_defaults(func=record_manual_output_cmd)
 
     p = sub.add_parser('mcp-cycles', help='configure, inspect, and test dual MCP reset-cycle priority routing (Runway MCP + Higgsfield MCP)')
     csub = p.add_subparsers(dest='cycles_action', required=True)

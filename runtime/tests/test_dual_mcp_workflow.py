@@ -449,8 +449,11 @@ class DualMcpCycleRouterTests(unittest.TestCase):
 
     def test_auto_mcp_and_runway_mcp_are_local_non_browser_and_refuse_retired_produce(self) -> None:
         self.assertEqual(generation_settings.model_bounds('runway:gen4_turbo'), (4, 30))
-        self.assertEqual(generation_settings.GENERATION_PROVIDERS, ('auto_mcp', 'runway_mcp', 'higgsfield_mcp'))
-        for prov in ('auto_mcp', 'runway_mcp', 'higgsfield_mcp'):
+        self.assertEqual(
+            generation_settings.GENERATION_PROVIDERS,
+            ('auto_mcp', 'runway_mcp', 'higgsfield_mcp', 'runway_unlimited_manual'),
+        )
+        for prov in ('auto_mcp', 'runway_mcp', 'higgsfield_mcp', 'runway_unlimited_manual'):
             self.assertEqual(vcr.owner_resource('seedance', 'production', provider=prov), 'local')
             self.assertEqual(vcr.owner_resource('image_creator_01', 'production', provider=prov), 'local')
             self.assertEqual(lane_sessions.browser_stack_problem('seedance:production', provider=prov), '')
@@ -458,7 +461,7 @@ class DualMcpCycleRouterTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, 'PRODUCE_UNLIMITED_RETIRED'):
                 vcr.produce(SimpleNamespace(project=str(proj), credits=True, first_check_min=None,
                                             recheck_min=None, max_sessions=5, session_timeout_min=10, owner_wait_sec=10))
-        # Historical manifests with retired Unlimited provider values read cleanly as auto_mcp without crashing.
+        # Historical manifests with retired automated browser provider values normalize safely to auto_mcp.
         for retired in ('runway_ego', 'higgsfield_web'):
             legacy_dir = self.root / f'legacy-{retired}'
             write(legacy_dir / 'manifest.json', {'generation_provider': retired})
@@ -467,6 +470,131 @@ class DualMcpCycleRouterTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, 'unknown generation provider'):
                 vcr.init_project(SimpleNamespace(slug=f'bad-{retired}', brief='x', mode=vcr.NO_I2V_MODE,
                                                  provider=retired, preprod=True, author='codex'))
+
+    def test_runway_unlimited_manual_enforces_15s_rule_mcp_images_and_local_manual_board(self) -> None:
+        project = self._init(slug='manual-15s', provider='runway_unlimited_manual')
+        self.assertFalse(generation_settings.is_credit_based(project))
+        self.assertTrue(generation_settings.is_unlimited_manual(project))
+
+        # 1. Unlimited 15s packing rule is enforced on runway_unlimited_manual.
+        errs, lock = generation_settings.validate_duration_lock(project)
+        self.assertEqual(errs, [])
+        self.assertEqual(lock['billing_mode'], 'unlimited')
+        self.assertEqual(lock['default_duration_sec'], 15)
+        with self.assertRaisesRegex(ValueError, 'SHORTER_DURATION_EXPLICIT_USER_OR_BRIEF_REQUIRED'):
+            generation_settings.lock_duration(project, 8, 'planner_revision:cannot-shorten-unlimited')
+
+        # Seed a 15s storyboard (P0 -> P2) without approving images yet -> P3 routes to Runway MCP!
+        pre = project / 'preprod'
+        write(pre / '00_concept/concept_options.md', '# Options\n\n## Option A\na\n\n## Option B\nb\n\n## Option C\nc\n')
+        write(pre / '00_concept/concept_lock.json', {
+            'title': 'Manual 15s', 'logline': 'A 15s test.', 'audience': 'public',
+            'mode': 'shortform', 'medium': 'live_action', 'aspect_ratio': '16:9', 'target_runtime_sec': 15,
+            'music': 'none', 'generation_provider': 'runway_unlimited_manual', 'generation_tier': 'Relaxed Mode',
+            'emotional_arc': {'hook': 'h', 'build': 'b', 'peak': 'p', 'out': 'o'},
+            'must_avoid': ['text on screen'], 'selected_option': 'A',
+        })
+        preprod.lock_stage(project, 'concept', 'A안')
+        write(pre / '01_bible/style_bible.json', {
+            'palette_hex': ['#1F4E5F', '#E8A54B', '#F2EDE4'], 'lighting': 'overcast 5600K',
+            'texture': 'fine grain', 'lens_grammar': '35mm', 'forbidden_looks': ['neon glow'],
+            'style_block_en': STYLE,
+            'characters': [{'id': 'CHAR_MINA', 'identity_block_en': IDENTITY, 'sheet_ref_id': 'REF_MINA_SHEET'}],
+            'locations': [{'id': 'LOC_DOOR', 'description_en': 'A weathered blue wooden door in a brick alley.'}],
+        })
+        preprod.lock_stage(project, 'bible')
+        write(pre / '02_storyboard/storyboard.json', {
+            'generation': {'model': 'Seedance 2.5', 'resolution': '720p'},
+            'blocks': [{
+                'block_id': 'B01', 'order': 1, 'purpose': '15s packed block', 'duration_sec': 15,
+                'audio_route': 'native_diegetic_no_dialogue', 'cast': ['CHAR_MINA'], 'location_id': 'LOC_DOOR',
+                'refs': ['REF_MINA_SHEET', 'REF_DOOR'], 'end_frame': 'Mina steps inside.',
+                'shots': [
+                    {'shot_id': 'B01_S1', 'start_sec': 0, 'end_sec': 7, 'shot_size': 'wide shot',
+                     'angle': 'eye level', 'camera_move': 'slow push in', 'composition': 'door center',
+                     'action': 'Mina approaches the brass handle', 'copy_line': '(insert)'},
+                    {'shot_id': 'B01_S2', 'start_sec': 7, 'end_sec': 15, 'shot_size': 'close-up',
+                     'angle': 'low angle', 'camera_move': 'static', 'composition': 'Mina centered',
+                     'action': 'Mina turns the handle and steps inside', 'copy_line': '(insert)'},
+                ],
+            }],
+        })
+        preprod.lock_stage(project, 'storyboard', '15초 콘티 확정')
+        for rid in ('REF_MINA_SHEET', 'REF_DOOR'):
+            write(pre / f'03_image_prompts/{rid}.prompt.txt', f'Photorealistic reference for {rid.lower()}, neutral light.')
+        write(pre / '03_image_prompts/image_plan.json', {'references': [
+            {'ref_id': 'REF_MINA_SHEET', 'purpose': 'identity', 'asset_id': None, 'role_en': 'Mina identity'},
+            {'ref_id': 'REF_DOOR', 'purpose': 'environment', 'asset_id': None, 'role_en': 'blue door alley'},
+        ]})
+
+        # 2. P3 images ALWAYS use official Runway MCP even on runway_unlimited_manual projects (owner 01:08).
+        nxt_p3 = self._next(project)
+        self.assertEqual(nxt_p3['default_execution']['action'], 'RUNWAY_MCP_IMAGE_PRODUCTION')
+        self.assertEqual(nxt_p3['default_execution']['selected_provider'], 'runway_mcp')
+
+        # Approve P3 images & release 15s P4 shelf.
+        refs_ok = []
+        for rid, purpose, role in (('REF_MINA_SHEET', 'identity', 'Mina identity'),
+                                   ('REF_DOOR', 'environment', 'blue door alley')):
+            src = self.root / f'{rid}_m.png'
+            src.write_bytes(rid.encode())
+            asset = media_registry.ingest(project, src, kind='image', state='candidate',
+                                          work_item_id=rid, provider='runway_mcp:gen4_image')
+            asset = media_registry.promote(project, asset['asset_id'])
+            refs_ok.append({'ref_id': rid, 'purpose': purpose, 'asset_id': asset['asset_id'], 'role_en': role})
+        write(pre / '03_image_prompts/image_plan.json', {'references': refs_ok})
+        preprod.lock_stage(project, 'images')
+        preprod.write_shelf_brief(project, 'B01')
+        prompt_15s = (
+            f'15 seconds, 2 shots:\n{STYLE}\n{IDENTITY}\n'
+            '@Image1 is Mina. @Image2 is the blue door alley.\n'
+            'Shot 1 (0-7s): wide shot, eye level, slow push in as Mina approaches the brass handle.\n'
+            'Shot 2 (7-15s): close-up, low angle, static as Mina turns the handle and steps inside.\n'
+            'End on Mina steps inside.'
+        )
+        write(pre / '04_shelf/B01/prompt.txt', prompt_15s)
+        preprod.lock_shelf(project, 'B01')
+        preprod.release_shelf(project, ['B01'], '15초 선반 릴리스')
+
+        # 3. P5 routes to RUNWAY_UNLIMITED_MANUAL_BOARD (web automation 0%, 15s rule active).
+        nxt_p5 = self._next(project)
+        self.assertEqual(nxt_p5['default_execution']['action'], 'RUNWAY_UNLIMITED_MANUAL_BOARD')
+        self.assertFalse(nxt_p5['default_execution']['web_automation'])
+        self.assertTrue(nxt_p5['default_execution']['rule_15s_active'])
+        self.assertIn('manual-board', nxt_p5['default_execution']['commands'][0])
+
+        # 4. Build local manual HTML board and verify 1-click copy + ref paths + Relaxed Mode metadata.
+        out_board = io.StringIO()
+        with contextlib.redirect_stdout(out_board):
+            vcr.manual_board_cmd(SimpleNamespace(project=str(project), blocks=None, output=''))
+        board_res = json.loads(out_board.getvalue())
+        self.assertTrue(board_res['ok'])
+        self.assertFalse(board_res['web_automation'])
+        html_text = Path(board_res['board_html']).read_text(encoding='utf-8')
+        self.assertIn('원클릭 복사', html_text)
+        self.assertIn('15s (15초 룰)', html_text)
+        self.assertIn('Relaxed Mode', html_text)
+        self.assertIn('Mina approaches the brass handle', html_text)
+        self.assertTrue(board_res['ref_dirs'])
+
+        # 5. Record owner's manually downloaded clip -> advances cleanly to seedance_qc!
+        clip = self.root / 'B01_manual.mp4'
+        clip.write_bytes(b'fake-manual-15s-mp4')
+        v_asset = media_registry.ingest(project, clip, kind='video', state='candidate',
+                                        work_item_id='B01', origin_lane='seedance',
+                                        provider='runway_unlimited_manual:Seedance-2.5')
+        out_rec = io.StringIO()
+        with contextlib.redirect_stdout(out_rec):
+            vcr.record_manual_output_cmd(SimpleNamespace(
+                project=str(project), block='B01', model='Seedance 2.5', asset_id=v_asset['asset_id']))
+        rec = json.loads(out_rec.getvalue())
+        self.assertTrue(rec['ok'])
+        self.assertTrue(rec['all_released_done'])
+        self.assertEqual(rec['provider'], 'runway_unlimited_manual')
+
+        nxt_qc = self._next(project)
+        self.assertEqual(nxt_qc['next_lanes'], ['seedance_qc'])
+        self.assertEqual(nxt_qc['default_execution']['action'], 'DISPATCH_LANE_SESSION')
 
     def test_pinned_higgsfield_mcp_and_runway_mcp_work_without_cycle_dates(self) -> None:
         # Backward compatibility: explicit higgsfield_mcp project still runs without mcp_credit_cycles.json.
@@ -484,13 +612,15 @@ class DualMcpCycleRouterTests(unittest.TestCase):
 
     def test_docs_reflect_dual_mcp_cycle_priority_policy_and_unlimited_retirement(self) -> None:
         agents = (ROOT / 'runtime/AGENTS.md').read_text(encoding='utf-8')
-        for marker in ('auto_mcp', 'runway_mcp', 'higgsfield_mcp', 'mcp_credit_cycles.json',
-                       'MCP_CREDITS_EXHAUSTED', 'mcp-cycles', 'Suno', 'Google Flow'):
+        for marker in ('auto_mcp', 'runway_mcp', 'higgsfield_mcp', 'runway_unlimited_manual',
+                       'manual-board', 'mcp_credit_cycles.json', 'MCP_CREDITS_EXHAUSTED',
+                       'mcp-cycles', 'Suno', 'Google Flow'):
             self.assertIn(marker, agents)
         for retired in ('higgsfield_web', 'runway_ego'):
             self.assertNotIn(retired, agents)
         ga = (ROOT / 'GLOBAL_AGENTS.md').read_text(encoding='utf-8')
         self.assertIn('auto_mcp', ga)
+        self.assertIn('runway_unlimited_manual', ga)
         self.assertIn('Runway MCP', ga)
         self.assertIn('Higgsfield MCP', ga)
         self.assertNotIn('runway_ego', ga)

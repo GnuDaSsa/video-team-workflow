@@ -218,12 +218,19 @@ def validate_shot_grammar(pack: dict, binding_entries: list[tuple[str, str]]) ->
     is_flex = (model in ('Seedance 2.5', 'MAGI-2')
                or model.startswith(generation_settings.HIGGSFIELD_MODEL_PREFIX)
                or model.startswith(generation_settings.RUNWAY_MODEL_PREFIX))
+    is_unlimited_manual = (
+        pack.get('generation_provider') == generation_settings.PROVIDER_RUNWAY_UNLIMITED_MANUAL
+    )
     if is_flex:
-        # 2.5 / MAGI-2 / Higgsfield / Runway MCP models: 4-30s scene-optimal takes, up to 8 labelled shots.
+        # 2.5 / MAGI-2 / Higgsfield / Runway MCP models: 4-30s takes, up to 8 labelled shots.
         if not isinstance(duration, int) or not 4 <= duration <= 30:
             errors.append(f'multi_shot_25_duration_out_of_range:{duration}')
+    elif is_unlimited_manual:
+        # Runway Unlimited manual mode: 15s packing rule applies to Seedance 2.0 multi-shot sources.
+        if duration != 15:
+            errors.append(f'multi_shot_source_requires_15s:{duration}')
     else:
-        # Seedance 2.0: 5-15s scene-optimal takes (no forced 15s Unlimited packing).
+        # Credit-based MCP Seedance 2.0: 5-15s scene-optimal takes (no forced 15s packing).
         if not isinstance(duration, int) or not 5 <= duration <= 15:
             errors.append(f'multi_shot_20_duration_out_of_range:{duration}')
     count = pack.get('planned_scene_count')

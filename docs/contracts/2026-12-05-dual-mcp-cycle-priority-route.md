@@ -3,18 +3,20 @@
 - Date: 2026-12-05
 - Owner directives:
   - `"이제 로직을 좀 변경하고 싶은데, 런웨이 계정을 살릴 수 있게 됐어, 이거 이제 언리미티드 아니니까 mcp로 해서 활용하려고 함. 런웨이와 힉스필드 각각의 리셋 주기를 활용하고 더 빨리 돌아오는 것을 우선으로 쓰고 이후 크레딧이 마르면 그 다음꺼를 쓰도록 워크플로우 조정해줘"`
-  - `"이제 언리미티드는 없으니까 워크플로우에서 언리미티드 로직은 없애, 이제 품질에 집중한다"`
+  - `"1번으로 가자(로컬 수동 준비 보드 · 웹 자동화 0%)"` + `"언리미티드는 다시 15초 룰 준수"` (2026-12-05 01:04)
+  - `"런웨이에서 그 이미지나 음성 생성시에는 mcp 써주고 이외는 기존 방식 유지"` (2026-12-05 01:08)
 - Canonical repo: `/Users/gnudas/Documents/Codex/video-team-workflow` (`video-team-v5-unblock-lanes`)
 - Live deployment targets: `/Users/gnudas/Documents/Codex/video-team-runtime`, `~/.codex/skills/{videodirector,seedance-prompt-en,seedance25-prompt-en}`, `~/.codex/AGENTS.md`, `~/.orca/bots/{vt-director,vt-browser,vt-seedance-prompt,vt-audio}/SOUL.md`, `/Users/gnudas/claude-work/orca-video-bots/README.md`
 
 ## Scope
 
-1. **Unlimited logic completely retired · 100% quality focus**:
-   - Removed the Unlimited 15-second packing floor (`SHORTER_DURATION_EXPLICIT_USER_OR_BRIEF_REQUIRED`, `multi_shot_source_requires_15s`, Unlimited `default_duration_sec=15` lock initialization). Every block uses the exact optimal duration the scene needs (`>= model min`: 4–30 s for Seedance 2.5 / MAGI-2 / `runway:*` / `higgsfield:*`, 5–15 s for Seedance 2.0).
-   - Removed `higgsfield_web` and `runway_ego` from active `GENERATION_PROVIDERS` and CLI (`init`, `set-provider`) and retired the Runway Unlimited `produce` loop (`PRODUCE_UNLIMITED_RETIRED`). Historical manifests with retired provider values still read safely without crashing (normalizing to `auto_mcp`).
-   - Ego Lite browser routes are strictly restricted to pure non-MCP tools: **Suno (`music`, generate-only)** and **Google Flow (`flow`, explicit opt-in)**.
+1. **2-Track Terms-Compliant Standard (Automated Runway Browser UI = 0%)**:
+   - **Track 1 (Default) — Dual Official MCP (`auto_mcp`: `runway_mcp` + `higgsfield_mcp`)**: credit-based reset-cycle priority routing (`mcp-cycles show|set|select`), automatic fallback on credit exhaustion, `MCP_CREDITS_EXHAUSTED` fail-closed block, **no 15s packing rule** (scene-optimal duration `>=4s`), owner-designated model only.
+   - **Runway Images (P3) & Voice (TTS/SFX) = Official Runway MCP (`runwayml`)**: ALWAYS routed through official Runway MCP (including on `runway_unlimited_manual` projects).
+   - **Track 2 (Opt-in) — Local Manual Board (`runway_unlimited_manual`)**: **0% web automation** (`runway_ego`, `higgsfield_web`, and automated `produce` loops are permanently banned/retired: `PRODUCE_UNLIMITED_RETIRED` / `MANUAL_BOARD_ONLY`). Agent generates a local verified HTML preparation board (`video-codex-runtime manual-board`: 1-click English prompt copy, exact settings, reference PNG paths, `prompt_lint` check), owner manually runs regular-browser Runway Relaxed Mode (**15s packing rule active**, 1 person · 1 device · single tab · serial), and clips are recorded via `media_registry.py` + `record-manual-output`.
+   - **Ego Lite browser bots**: strictly restricted to pure non-MCP tools — **Suno (`music`, generate-only)** and **Google Flow (`flow`, explicit opt-in)**.
 
-2. **Dual MCP single image/video standard (`auto_mcp`) + pinned single MCP (`runway_mcp`, `higgsfield_mcp`)**:
+2. **Dual MCP details (`auto_mcp`, `runway_mcp`, `higgsfield_mcp`)**:
    - New projects (`video-codex-runtime init`) default to `--provider auto_mcp`.
    - Supported credit-based MCP servers:
      - `runway_mcp`: `runwayml` (`https://mcp.runwayml.com/mcp`)

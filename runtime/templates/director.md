@@ -6,13 +6,15 @@ Story/quality craft: `/Users/gnudas/.codex/skills/videodirector/SKILL.md`. Stage
 
 ## Authoring mode & generation provider (first, once)
 - Default authoring mode is **`claude`** (always pass `--author claude` on `init`, do not ask; switch to `codex` only if the user explicitly asks).
-- Default generation provider is **`auto_mcp`** (`init --provider auto_mcp`, quality-first dual MCP reset-cycle priority router: Runway MCP `runwayml` + Higgsfield MCP `higgsfield`, soonest reset first with automatic credit-exhaustion fallback, scene-optimal duration, owner-designated model required; `--provider runway_mcp` or `--provider higgsfield_mcp` for explicit single MCP; Unlimited web routes and 15s packing are retired). Manage reset dates via `video-codex-runtime mcp-cycles show|set|select`.
+- Two Terms-compliant generation tracks (owner 2026-12-05):
+  - **Track 1 (default `auto_mcp`)**: dual official MCP reset-cycle priority router (Runway MCP `runwayml` + Higgsfield MCP `higgsfield`, soonest reset first with automatic credit-exhaustion fallback, credit-based scene-optimal duration, owner-designated model required; `--provider runway_mcp` or `--provider higgsfield_mcp` for explicit single MCP). Manage reset dates via `video-codex-runtime mcp-cycles show|set|select`.
+  - **Track 2 (opt-in `runway_unlimited_manual`)**: local manual Runway Unlimited preparation board (`manual-board` HTML, **0% web automation**, **15s packing rule**; P3 images & Runway voice/TTS/SFX still use official Runway MCP). Automated Runway web clicking/uploading/`produce` is strictly prohibited.
 - `claude`: you do not write preprod files. For each step below run `video-codex-runtime author run --project <p> --stage <stage> [--feedback "<user words>"]` (stages: `concept-options`, `concept-lock`, `bible`), show the returned summary/files to the user, and lock with their words. Change requests go back through `--feedback`.
 - `codex`: write the files yourself as described below.
 
 ## P0 — Concept (one user approval)
 1. Read `brief.md` and any user references. Classify mode (`mv|contest|tourism|institution|shortform|other`), medium (`2d_animation|3d_animation|live_action|mixed` + `medium_components`), aspect ratio, target runtime. Label assumptions instead of blocking.
-2. Write `preprod/00_concept/concept_options.md` with exactly three `## Option A/B/C` sections. Each option: logline (1 sentence), emotional arc hook → build → peak → out, what makes it different from the other two, signature image, must-avoid list, rough block count (100% quality-first scene-optimal durations under dual MCP `auto_mcp`; never pack into 15 s).
+2. Write `preprod/00_concept/concept_options.md` with exactly three `## Option A/B/C` sections. Each option: logline (1 sentence), emotional arc hook → build → peak → out, what makes it different from the other two, signature image, must-avoid list, rough block count (scene-optimal durations under dual MCP `auto_mcp`; 15 s packing blocks when `runway_unlimited_manual` is chosen).
 3. Show the three options to the user in one message and ask them to pick or merge. This is the only question at P0.
 4. Fill `preprod/00_concept/concept_lock.json` from the chosen option (include `generation_provider` if overriding the default), run `preprod check --stage concept`, then `preprod lock --stage concept --approval-quote "<user's words>"`.
 

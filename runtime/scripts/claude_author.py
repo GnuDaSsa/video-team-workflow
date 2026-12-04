@@ -56,8 +56,8 @@ TASK = {
     'concept-options': ('Write preprod/00_concept/concept_options.md: exactly three `## Option A`, `## Option B`, '
                         '`## Option C` sections. Each: logline (one sentence), emotional arc hook -> build -> peak -> out, '
                         'what makes it different from the other two, signature image, must-avoid list, rough block count '
-                        '(100% quality-first scene-optimal durations under dual MCP auto_mcp [Runway MCP + Higgsfield MCP]; '
-                        'never force 15s packing). '
+                        '(credit-based scene-optimal durations under dual MCP `auto_mcp`; 15s packing blocks when '
+                        '`runway_unlimited_manual` local manual board is chosen). '
                         'Make the three options genuinely different directions, all faithful to brief.md.'),
     'concept-lock': ('The user chose a direction (see USER INPUT). Fill preprod/00_concept/concept_lock.json from that '
                      'choice, merging any requested changes. Keep every key the template has; no `<...>` placeholders.'),
@@ -65,11 +65,11 @@ TASK = {
               'texture, lens_grammar, forbidden_looks, style_block_en (<=600 chars English, pasted verbatim into every '
               'video prompt, generic to the whole film), characters[] (id CHAR_*, identity_block_en <=350 chars, '
               'sheet_ref_id), locations[] (id LOC_*, description_en, anchor_objects).'),
-    'storyboard': ('Write preprod/02_storyboard/storyboard.json (콘티): every block in story order. All image/video '
-                   'generation uses dual MCP auto_mcp (Runway MCP + Higgsfield MCP, credit-based, AGENTS.md §1.4; '
-                   'Unlimited is retired): focus 100% on shot quality and set each block\'s duration_sec to the exact '
-                   'optimal duration the scene needs (>= model min: 4s for Seedance 2.5 / MAGI-2 / runway:* / '
-                   'higgsfield:*, 5s for Seedance 2.0; never pad or force-pack to 15s). '
+    'storyboard': ('Write preprod/02_storyboard/storyboard.json (콘티): every block in story order. Two active video '
+                   'modes (AGENTS.md §1.4): (1) default dual MCP `auto_mcp` (Runway MCP + Higgsfield MCP, credits) uses '
+                   'exact scene-optimal durations (>= model min: 4s for Seedance 2.5 / MAGI-2 / runway:* / higgsfield:*, '
+                   '5s for Seedance 2.0; do not pad to 15s); (2) `runway_unlimited_manual` (local manual board, web '
+                   'automation 0%) follows the 15s packing rule (15s default per block). '
                    'Default video model is Seedance 2.5 (set top-level generation '
                    '{{model: "<owner-designated model or Seedance 2.5>", resolution}} — 4-30 s blocks, up to 8 shots; '
                    'if the user asks for Seedance 2.0 set model "Seedance 2.0"). Write shots that fully decide '
@@ -82,10 +82,11 @@ TASK = {
     'image-prompts': ('Write one English prompt file preprod/03_image_prompts/<REF_ID>.prompt.txt for every reference the '
                       'storyboard refs[] and the bible sheet_ref_id values need, and preprod/03_image_prompts/'
                       'image_plan.json references[] with ref_id, purpose, role_en (short English role phrase used to bind '
-                      '@ImageN), generator ("Dual MCP (auto_mcp: Runway MCP / Higgsfield MCP)" with owner-designated '
-                      'image model), source_photos[] (real reference photo paths for real buildings, equipment, vehicles, '
-                      'robots) and asset_id null. Do not change asset_id values that are already filled. No START_FRAME/'
-                      'style-frame refs; official character art stays source user_supplied with no prompt file.'),
+                      '@ImageN), generator ("Runway MCP / Dual MCP" with owner-designated image model — Runway image and '
+                      'voice/TTS/SFX generation always uses official Runway MCP), source_photos[] (real reference photo '
+                      'paths for real buildings, equipment, vehicles, robots) and asset_id null. Do not change asset_id '
+                      'values that are already filled. No START_FRAME/style-frame refs; official character art stays '
+                      'source user_supplied with no prompt file.'),
     'shelf': ('Write preprod/04_shelf/{block}/prompt.txt, the final English video prompt for block {block}, from '
               'preprod/04_shelf/{block}/brief.md and the single canonical template (Seedance 2.5 layout in '
               'seedance25-prompt-en/prompting.md by default; seedance-prompting.md for explicit 2.0). Every '

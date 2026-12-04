@@ -7,8 +7,8 @@ this repository. Active rules are latest-only; history belongs to Git/archive.
 
 디렉터는 **메인 스레드**(Claude Code 또는 Codex 대화)다. 사용자 확인과 진행 판단만
 하고, 각 레인은 `video-codex-runtime next`의 `default_execution`에 따라 진행한다.
-**이미지·영상 생성 단일 표준은 듀얼 MCP 리셋 주기 우선 라우터(`--provider auto_mcp`: Runway MCP `runwayml` + Higgsfield MCP `higgsfield`, 더 빨리 돌아오는 리셋 주기 우선 소진 후 크레딧 소진 시 자동 폴백, 100% 품질 집중·장면 최적 길이·owner 지정 모델 필수)**다(Unlimited 웹 경로·15초 묶음 룰 전면 폐기).
-단일 고정 선택(`runway_mcp`, `higgsfield_mcp`)도 지원하며, Ego Lite(`ego_bridge.py`)는 MCP가 없는 **Suno 음악(`music`, 생성만)** 및 **Google Flow(`flow`, 명시 시)** 전용으로만 유지한다.
+**생성 2트랙 약관 준수 표준**: (1) 기본 자동/원격 경로는 **듀얼 공식 MCP(`--provider auto_mcp`: Runway MCP `runwayml` + Higgsfield MCP `higgsfield`)** 리셋 주기 우선 소진·자동 폴백(크레딧제 정밀 길이·15초 룰 없음·owner 지정 모델 필수; **Runway 이미지·음성 TTS/SFX는 항상 공식 Runway MCP 사용**), (2) 보조 로컬 수동 경로는 **`--provider runway_unlimited_manual`**(웹 자동화 0% · **15초 룰 준수** · `manual-board` 로컬 HTML 복사 보드 + 참조 PNG 폴더만 제공하고 owner가 일반 브라우저 Relaxed Mode에서 수동 실행).
+단일 MCP 고정(`runway_mcp`, `higgsfield_mcp`)도 지원하며, Ego Lite(`ego_bridge.py`)는 MCP가 없는 **Suno 음악(`music`, 생성만)** 및 **Google Flow(`flow`, 명시 시)** 전용으로만 유지한다(Runway 웹 자동 클릭·업로드·`produce` 루프 전면 금지).
 머신 전체 동시 실행은 브라우저 레인 최대 3 + 로컬 레인 1. 자세한 규칙은 `runtime/AGENTS.md`.
 
 `Director → Music Lock → Planner → Image → Image QC → Seedance prompting →

@@ -169,18 +169,18 @@ This block is the tie-breaker. Previously this file said "Seedance follows the s
 
 | Rank | Document | Owns |
 |---|---|---|
-| 1 | `~/Documents/Codex/video-team-runtime/AGENTS.md` | rails, lane order, quality-first dual MCP generation standard (`auto_mcp`: Runway MCP + Higgsfield MCP reset-cycle priority; Unlimited retired, 2026-12-05), gates, escalation ladders, provider assignment, prompt-authoring routing, safety gates |
+| 1 | `~/Documents/Codex/video-team-runtime/AGENTS.md` | rails, lane order, 2-track generation standard (Track 1: dual MCP `auto_mcp` [Runway MCP + Higgsfield MCP reset-cycle priority]; Track 2: local manual board `runway_unlimited_manual` [web automation 0%, 15s rule]; Runway image/voice always MCP, 2026-12-05), gates, escalation ladders, provider assignment, prompt-authoring routing, safety gates |
 | 2 | `~/.codex/skills/seedance25-prompt-en/` (2.5/default) and `~/.codex/skills/seedance-prompt-en/` (explicit 2.0) | Versioned Seedance prompt spec |
 | 3 | `~/.codex/video-team-policies/` | spawn approval gate, browser operator model (non-MCP Suno/Flow only) |
 | 4 | `videodirector` | story, direction, quality bars — **never execution procedure** |
 
-Within rank 2's scope (Seedance prompt spec), rank 2 wins over rank 1. Within rank 1's scope (rails, dual MCP generation standard, gates, safety), rank 1 wins. Do not restate a rule in two places; leave a pointer instead.
+Within rank 2's scope (Seedance prompt spec), rank 2 wins over rank 1. Within rank 1's scope (rails, 2-track generation standard, gates, safety), rank 1 wins. Do not restate a rule in two places; leave a pointer instead.
 
 Never write a rules copy inside a project folder. Project exceptions go in that project's `docs/project_overrides.md`, citing the clause number.
 
 ## Seedance execution authority
 
-All image/video generation uses **quality-first dual MCP (`auto_mcp`: Runway MCP `runwayml` + Higgsfield MCP `higgsfield`) with reset-cycle priority and automatic credit-exhaustion fallback** per `~/Documents/Codex/video-team-runtime/AGENTS.md` §1·§1.4·§2.3·§2.5 (Unlimited plans and 15s packing are retired; scene-optimal durations only, owner-designated model only, no unapproved comparison runs). Seedance prompt authoring follows the selected version skill: Seedance 2.5/default uses `/Users/gnudas/.codex/skills/seedance25-prompt-en/`; explicit 2.0 uses `/Users/gnudas/.codex/skills/seedance-prompt-en/`. Do not load both for one block or add UI upload/click/queue/scheduler rules here.
+Generation follows a strict 2-track Terms-compliant standard per `~/Documents/Codex/video-team-runtime/AGENTS.md` §1·§1.4·§2.3·§2.5: (1) **default dual MCP (`auto_mcp`: Runway MCP `runwayml` + Higgsfield MCP `higgsfield`)** with reset-cycle priority and automatic credit-exhaustion fallback (credit-based scene-optimal durations, no 15s rule; **Runway image P3 and voice/TTS/SFX always use official Runway MCP**; owner-designated model only, no comparison runs); (2) **opt-in local manual board (`runway_unlimited_manual`)** with **0% web automation** (`manual-board` HTML 1-click prompt copy + ref PNG paths; owner runs Runway Relaxed Mode manually in a regular browser following the **15s packing rule**). Automated Runway web browser loops are strictly prohibited. Seedance prompt authoring follows the selected version skill: Seedance 2.5/default uses `/Users/gnudas/.codex/skills/seedance25-prompt-en/`; explicit 2.0 uses `/Users/gnudas/.codex/skills/seedance-prompt-en/`. Do not load both for one block or add UI upload/click/queue/scheduler rules here.
 
 ## Gongnyang image-prompt compiler default — 2026-07-12
 

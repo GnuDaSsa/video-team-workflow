@@ -311,15 +311,14 @@ Keep temporary download ownership and truthful bounded review separate from medi
 - Consequences: 기존 프로젝트(`generation_provider` 미기록)는 `runway_ego`로 해석되어 깨지지 않는다. 봇 `SOUL.md`는 owner 명시 승인 없이 직접 수정하지 않고 변경 제안만 보고한다.
 - Follow-up: owner 확인 후 봇 `SOUL.md` 및 `/Users/gnudas/claude-work/orca-video-bots/README.md` 업데이트 여부 결정. Contract: `docs/contracts/2026-12-01-higgsfield-mcp-default-route.md`.
 
-## 2026-12-05 — 듀얼 MCP 리셋 주기 우선 라우팅 (`auto_mcp`) · Unlimited 전면 폐기 및 100% 품질 집중
+## 2026-12-05 — 2트랙 약관 준수 표준 확정: 듀얼 공식 MCP (`auto_mcp`) + 로컬 수동 보드 (`runway_unlimited_manual` · 15초 룰) · Runway 이미지/음성=MCP
 
-- Context: Runway 계정이 복구되었으나 Unlimited가 아닌 크레딧제이므로 MCP로 전환해 Higgsfield MCP와 함께 운용하기로 결정했으며, 이어 owner가 Unlimited 로직 전면 폐기를 확정했다(`"이제 언리미티드는 없으니까 워크플로우에서 언리미티드 로직은 없애, 이제 품질에 집중한다"`).
+- Context: Runway 계정이 복구되고 Unlimited 생존이 확인되어 owner가 최종 2트랙 약관 준수 구조를 확정했다(01:04 `"1번으로 가자(로컬 수동 준비 보드 · 웹 자동화 0%)"` + `"언리미티드는 다시 15초 룰 준수"`, 01:08 `"런웨이에서 그 이미지나 음성 생성시에는 mcp 써주고 이외는 기존 방식 유지"`).
 - Decision:
-  - **Unlimited 로직 전면 폐기**: 15초 묶음 룰(`SHORTER_DURATION_EXPLICIT_USER_OR_BRIEF_REQUIRED`, `multi_shot_source_requires_15s`, Unlimited 15s 기본 lock), `higgsfield_web`/`runway_ego` 웹 브라우저 이미지·영상 생성 경로, Runway `produce` 루프(`PRODUCE_UNLIMITED_RETIRED`)를 활성 워크플로우·CLI·문서·봇에서 완전히 제거했다. 과거 프로젝트 JSON을 읽을 때 크래시가 나지 않도록 최소 읽기 정규화(`auto_mcp`)만 유지한다.
-  - **이미지·영상 단일 표준 (`auto_mcp`: Runway MCP + Higgsfield MCP)**: 새 프로젝트 기본 생성 경로(`init --provider`)는 `auto_mcp`이며, 개별 고정 선택 `runway_mcp`(`runwayml`, `https://mcp.runwayml.com/mcp`) 및 `higgsfield_mcp`(`higgsfield`, `https://mcp.higgsfield.ai/mcp`)만 지원한다.
-  - 전역(`/Users/gnudas/Documents/Codex/video-team-runtime/mcp_credit_cycles.json`) + 프로젝트 오버라이드(`<project>/mcp_credit_cycles.json`) 기반 `runtime/scripts/mcp_credit_cycles.py`와 CLI(`video-codex-runtime mcp-cycles show|set|select`)를 추가했다.
-  - `select_mcp_provider`는 현재 시각 기준 다음 리셋 일시(월말 29~31일 짧은 달 클램핑·연말 롤오버 포함)가 **더 빨리 돌아오는 MCP를 1순위**로 선택하고, 1순위 크레딧 소진/차단 시 **2순위 MCP로 자동 폴백**, 양쪽 모두 소진/차단 시 **`MCP_CREDITS_EXHAUSTED`** 로 차단한다(미승인 모델·무단 유료 결제 금지). 리셋일 미설정 시 `CYCLE_CONFIG_REQUIRED`로 안내한다.
-  - `next`는 `auto_mcp`에서 현재 선택 MCP·폴백 대상·리셋 일시를 함께 출력하고, `record-mcp-output`은 `--provider runway_mcp|higgsfield_mcp`와 `--credits-used`/`--remaining-credits` 잔액 동기화를 지원한다.
-  - **100% 품질 집중 길이 규칙(§1.4)**: 억지 15초 합치기 없이 장면에 최적인 숏 길이(모델 하한 이상: 2.5/MAGI-2/`runway:*`/`higgsfield:*` 4–30초, 2.0 5–15초)만 정밀 생성하고, 수정 시 문제 숏만 짧게 재생성하며, **owner 지정 모델만 사용**(임의 비교 생성 금지). Ego Lite 브라우저는 MCP가 없는 **Suno 음악(`music`, 생성만)** 및 **Google Flow(`flow`)** 전용으로만 유지한다.
-- Consequences: `vt-director`의 기존 "Runway MCP 도구 사용 금지" 및 모든 Unlimited 우회 규칙을 제거하고 4개 봇 `SOUL.md`와 `orca-video-bots/README.md`를 "Unlimited 폐기 · 품질 집중 · 듀얼 MCP 단일 표준"으로 일관되게 정리했다.
+  - **Runway 웹 브라우저 자동화 전면 금지·퇴역**: 자동 클릭·업로드·폴링(`runway_ego`, `higgsfield_web`, `produce` 루프)은 완전히 제거했다(`PRODUCE_UNLIMITED_RETIRED` / `MANUAL_BOARD_ONLY`). 과거 프로젝트 JSON은 크래시 없이 읽기 정규화(`auto_mcp`)한다.
+  - **Track 1 (기본) — 듀얼 공식 MCP (`auto_mcp`: `runway_mcp` + `higgsfield_mcp`)**: `mcp_credit_cycles.json`(`video-codex-runtime mcp-cycles show|set|select`)으로 다음 월간 리셋(29~31일 짧은 달 클램핑·연말 롤오버 포함)이 더 빨리 돌아오는 MCP를 1순위로 소진하고, 잔액 소진/차단 시 2순위로 자동 폴백, 양쪽 소진 시 `MCP_CREDITS_EXHAUSTED`로 차단한다. 크레딧제는 **15초 룰 없음**(장면 최적 길이 `>=4s`, 수정 시 문제 숏만, owner 지정 모델만).
+  - **Runway 이미지(P3) · 음성(TTS/SFX) = 공식 Runway MCP (`runwayml`)**: `runway_unlimited_manual` 프로젝트를 포함해 Runway에서 이미지나 음성(TTS/SFX)을 생성할 때는 항상 공식 Runway MCP를 사용한다(`next`가 P3를 `RUNWAY_MCP_IMAGE_PRODUCTION`으로 라우팅).
+  - **Track 2 (보조 로컬 수동) — `runway_unlimited_manual` (웹 자동화 0% · 15초 룰 준수)**: P5 영상에서 `next`가 `RUNWAY_UNLIMITED_MANUAL_BOARD`를 반환하고, `video-codex-runtime manual-board`가 로컬 HTML 보드(`lanes/seedance/manual_board.html`: 영문 프롬프트 원클릭 복사·모델/비율/15s/오디오 설정·참조 PNG 경로·`prompt_lint`)만 생성한다. owner가 일반 브라우저 Relaxed Mode(1인·1기기·단일 탭·직렬)에서 수동 실행·다운로드한 뒤 `media_registry.py` + `record-manual-output`으로 기록해 `seedance_qc`로 넘긴다. **Unlimited 15초 룰**(`default_duration_sec=15`, 15초 미만 `user:`/`brief:` 근거 필수)을 다시 준수한다.
+  - **Ego Lite 브라우저 봇**: MCP가 없는 **Suno 음악(`music`, 생성만·다운로드 금지)** 및 **Google Flow(`flow`)** 전용으로만 유지한다.
+- Consequences: `vt-director`의 기존 "Runway MCP 도구 사용 금지" 규칙을 제거하고 4개 봇 `SOUL.md`와 `orca-video-bots/README.md`를 2트랙 약관 준수 표준 + Runway 이미지/음성 MCP 규칙으로 일관되게 정리했다.
 - Follow-up: owner가 `runway_mcp`와 `higgsfield_mcp`의 월간 리셋 일자를 제공하면 `video-codex-runtime mcp-cycles set`으로 전역 설정을 입력해 즉시 가동. Contract: `docs/contracts/2026-12-05-dual-mcp-cycle-priority-route.md`.

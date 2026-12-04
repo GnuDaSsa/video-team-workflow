@@ -4,7 +4,7 @@
 
 | 순위 | 문서 | 소유 범위 |
 |---|---|---|
-| 1 | 이 파일 | 레일, lane 순서, 생성 경로(단일 표준 듀얼 MCP `auto_mcp`: Runway MCP + Higgsfield MCP 리셋 주기 우선 라우팅 · Unlimited 폐기 · 100% 품질 집중), 실행 예산, 미디어 구조, 게이트, 안전 |
+| 1 | 이 파일 | 레일, lane 순서, 생성 경로(2트랙 표준: Track 1 듀얼 공식 MCP `auto_mcp` + Track 2 로컬 수동 보드 `runway_unlimited_manual` [웹 자동화 0%·15초 룰]; Runway 이미지·음성은 항상 공식 Runway MCP), 실행 예산, 미디어 구조, 게이트, 안전 |
 | 2 | `~/.codex/skills/seedance25-prompt-en/` (2.5/기본, 사용자 2026-11-24 "앞으로 싹다 시댄스2.5로 가자") 또는 `seedance-prompt-en/` (사용자가 2.0 명시) | 선택된 한 버전의 Seedance 프롬프트 규격 |
 | 3 | `~/.codex/video-team-policies/` | 스폰 승인, 브라우저 오퍼레이터 정책(비-MCP 전용: Suno·Flow) |
 | 4 | `videodirector` | 이야기·연출·품질 기준 |
@@ -20,29 +20,31 @@
 레일: `director → music → planner → image_creator_01 → image_creator_02 → image_qc → seedance → seedance_qc → package`
 
 1. **디렉터 = 메인 스레드**(Claude Code 또는 Codex 대화). 사용자 대화·승인·진행 판단만 하고 레인 작업·로그·프롬프트·미디어를 직접 열지 않는다.
-2. 다음 레인은 `video-codex-runtime next --project <p>`의 `default_execution`을 따른다: `MCP_IMAGE_PRODUCTION` / `MCP_VIDEO_PRODUCTION`(및 고정 프로바이더 `RUNWAY_MCP_*` / `HIGGSFIELD_MCP_*`)은 `mcp_routing.selected_provider`에 따라 선택된 MCP 경로로 생성·등록한다(`MCP_CYCLE_CONFIG_REQUIRED`면 리셋 일자 등록, `MCP_CREDITS_EXHAUSTED`면 차단 후 owner 확인). `DISPATCH_LANE_SESSION`은 `commands[0]`(`dispatch` 후 `wait`)을 실행하고 `lanes/<lane>/session_result.json`만 읽는다. `ASK_USER`는 `show` 파일을 보여 주고 한 번 묻고 답을 `commands`로 기록한다. `LOCK_STAGE`는 그 명령으로 잠근다. `DIRECTOR_IN_MAIN_THREAD`는 P0/P1을 이 대화에서 진행한다.
+2. 다음 레인은 `video-codex-runtime next --project <p>`의 `default_execution`을 따른다: `MCP_IMAGE_PRODUCTION` / `MCP_VIDEO_PRODUCTION`(및 고정 프로바이더 `RUNWAY_MCP_*` / `HIGGSFIELD_MCP_*`)은 `mcp_routing.selected_provider`에 따라 선택된 MCP 경로로 생성·등록한다(`MCP_CYCLE_CONFIG_REQUIRED`면 리셋 일자 등록, `MCP_CREDITS_EXHAUSTED`면 차단 후 owner 확인). `RUNWAY_UNLIMITED_MANUAL_BOARD`는 `manual-board`로 로컬 수동 준비 HTML 보드만 띄워 주고 owner가 일반 브라우저에서 수동 실행·다운로드한 뒤 `record-manual-output`으로 기록한다. `DISPATCH_LANE_SESSION`은 `commands[0]`(`dispatch` 후 `wait`)을 실행하고 `lanes/<lane>/session_result.json`만 읽는다. `ASK_USER`는 `show` 파일을 보여 주고 한 번 묻고 답을 `commands`로 기록한다. `LOCK_STAGE`는 그 명령으로 잠근다. `DIRECTOR_IN_MAIN_THREAD`는 P0/P1을 이 대화에서 진행한다.
 3. 각 레인은 새 Codex 세션에서 돈다. 상시 승인은 `session_policy.json`(runtime 루트)이다(레인 세션만 해당, 승인 게이트는 풀지 않음). 세션 안에서 다른 세션·agent·scheduler·watcher를 만들지 않는다. 백그라운드 daemon·cron·heartbeat·두 번째 브라우저 루프 금지. 상시 승인이 없으면 `--approved-spawn <lane>:<phase>`가 정확히 일치할 때만 실행된다.
-4. **생성 경로 단일 표준 = 듀얼 MCP 리셋 주기 우선 라우팅 (`auto_mcp`: Runway MCP + Higgsfield MCP) · Unlimited 전면 폐기**(사용자 2026-12-05 "런웨이 계정을 살릴 수 있게 됐어, 이거 이제 언리미티드 아니니까 mcp로 해서 활용하려고 함. 런웨이와 힉스필드 각각의 리셋 주기를 활용하고 더 빨리 돌아오는 것을 우선으로 쓰고 이후 크레딧이 마르면 그 다음꺼를 쓰도록 워크플로우 조정해줘" / "이제 언리미티드는 없으니까 워크플로우에서 언리미티드 로직은 없애, 이제 품질에 집중한다").
-   - **지원 MCP 프로바이더 (양쪽 모두 크레딧제 · 100% 품질 집중)**:
+4. **생성 경로 2트랙 약관 준수 표준 (owner 2026-12-05 최종 확정: 듀얼 MCP `auto_mcp` + 로컬 수동 보드 `runway_unlimited_manual` · 웹 자동화 0% · Runway 이미지/음성=MCP)**:
+   - **Track 1 — 기본 자동/원격 경로 = 듀얼 공식 MCP (`auto_mcp` 기본, 고정 `runway_mcp` / `higgsfield_mcp`)**:
      - **`auto_mcp` (기본 자동 라우터)**: `mcp_credit_cycles.json`(전역 `/Users/gnudas/Documents/Codex/video-team-runtime/mcp_credit_cycles.json` + 프로젝트별 오버라이드)에 등록된 각 MCP의 월간 리셋 주기(`reset_day` 1~31, 짧은 달 클램핑 / `next_reset_at`)를 계산해 **다음 리셋이 더 빨리 돌아오는 MCP를 1순위**로 우선 소진한다. 1순위 크레딧이 마르거나(`remaining_credits <= min_reserve_credits` 또는 `< required_credits`) `exhausted`/`hold`이면 즉시 **2순위 MCP로 자동 폴백**한다. 양쪽 모두 소진/차단이면 **`MCP_CREDITS_EXHAUSTED`** 로 차단하며 미승인 모델 전환·무단 유료 결제를 절대 하지 않는다. 리셋일 미설정 시 `CYCLE_CONFIG_REQUIRED`로 안내하고 `video-codex-runtime mcp-cycles set|show|select`로 관리한다.
-     - **`runway_mcp` (명시 고정 선택 가능)**: 공식 Runway MCP(`runwayml`, `https://mcp.runwayml.com/mcp`, 크레딧제).
-     - **`higgsfield_mcp` (명시 고정 선택 / 기존 프로젝트 하위 호환)**: 공식 Higgsfield MCP(`higgsfield`, `https://mcp.higgsfield.ai/mcp`, 크레딧제, 참조 이미지는 `media_import_url` 업로드 ID 사용).
-   - **공통 MCP 안전·품질 규칙**: Unlimited 웹 자동화 경로와 15초 묶음 룰은 전면 폐기했다. 모든 영상은 **100% 품질 중심**으로 장면에 최적인 숏 길이(모델 하한 이상: Seedance 2.5·MAGI-2·`runway:*`·`higgsfield:*` 4초, Seedance 2.0 5초)만 정밀 생성하며, **생성 모델은 owner가 지정한 것만 사용**(프로바이더·모델 간 임의 비교 생성 절대 금지). 생성물은 다운로드·검증 후 프로젝트 `media/` 및 `asset_registry.sqlite` 등록(`--provider <runway_mcp|higgsfield_mcp>:<model>`) + `record-mcp-output --provider <runway_mcp|higgsfield_mcp>`와 기존 QC 게이트를 동일하게 통과한다.
+     - **`runway_mcp` (`runwayml`, `https://mcp.runwayml.com/mcp`) · `higgsfield_mcp` (`higgsfield`, `https://mcp.higgsfield.ai/mcp`)**: 양쪽 모두 크레딧제(15초 룰 없음, 장면에 최적인 정밀 길이 `>=4s`만 생성; **owner가 지정한 모델만 사용**, 프로바이더·모델 간 임의 비교 생성 절대 금지).
+     - **Runway 이미지(P3) 및 음성(TTS/SFX) 생성 (owner 2026-12-05 01:08 확정)**: Runway에서 이미지나 음성(TTS/SFX)을 생성할 때는 프로젝트가 `runway_unlimited_manual`이더라도 **항상 공식 Runway MCP(`runwayml`)**를 사용한다(듀얼 MCP 리셋 주기 우선 라우팅 포함).
+   - **Track 2 — 보조 로컬 수동 보드 (`runway_unlimited_manual`, 웹 자동화 0% · 15초 룰 준수)**:
+     - **Runway 웹 UI 브라우저 자동화(자동 클릭·업로드·폴링·`produce` 루프)는 완전 금지·퇴역**한다(`PRODUCE_UNLIMITED_RETIRED` / `MANUAL_BOARD_ONLY`).
+     - 대신 에이전트는 `video-codex-runtime manual-board --project <p>`로 **로컬 수동 준비 보드 HTML**(`lanes/seedance/manual_board.html`: 영문 프롬프트 원클릭 복사 버튼, 모델/비율/15s 길이/해상도/오디오 설정, 순서별 참조 PNG 경로, 사전 `prompt_lint` 결과)과 **참조 PNG 폴더 경로**만 제공하고, **owner가 일반 브라우저의 Runway 웹(Relaxed Mode)에서 수동 업로드·Generate 클릭·다운로드**를 실행한다(약관 준수: 1인·1기기·단일 탭·직렬 실행). 다운로드 완료 후 `media_registry.py ingest --provider runway_unlimited_manual:<model>` + `record-manual-output`으로 등록해 `seedance_qc`로 넘긴다.
    - **비-MCP 전용 브라우저 경로 = ego lite 전용**(MCP가 없는 도구에만 사용, 일반 이미지·영상 브라우저 자동화 금지):
      - **Suno 음악 (`music`)**: ego lite(`https://suno.com/create`)에서 생성까지만(다운로드·평가·선정 금지).
      - **Google Flow (`flow`)**: 사용자가 명시할 때만 ego lite(`labs.google/fx/tools/flow`).
    - 비-MCP 브라우저 레인(`music`, `flow`)은 자기 Space `vt-<프로젝트 폴더>-<lane>`에서 `runtime/scripts/ego_bridge.py`로만 조종한다(바인딩 `lanes/<lane>/browser_binding.json`, 매 호출 Space·페이지·세션 재검증). Aside·Chrome·Safari·Computer Use·osascript·네이티브 파일 선택창 금지, 사용자 소유 Space는 건드리지 않는다. 로그인·CAPTCHA·2FA는 `ego_bridge.py handoff` 후 NEEDS_USER.
-5. **동시 실행(머신 전체):** 비-MCP 브라우저 레인(`music`, `flow`) 최대 3(owner 2026-11-24 "3개로", 레인마다 자기 ego Space) + 로컬/MCP 레인 1. 모든 이미지·영상 생성(`auto_mcp`·`runway_mcp`·`higgsfield_mcp`)은 MCP 경로이므로 ego lite 브라우저 슬롯을 점유하지 않으며 브라우저 `PROVIDER_HOLD`의 영향을 받지 않는다. 브라우저 레인 = `music`, `flow`만 해당. 로컬 레인 = `planner`, `image_qc`, `seedance` prompting, `seedance_qc`, `package`, MCP(`auto_mcp`/`runway_mcp`/`higgsfield_mcp`) production 등. 같은 프로젝트의 같은 레인은 하나. `--parallel-browserless`는 비활성이다. 이미지 생성 worker는 활성 Image Creator가 고정한 프롬프트를 1~3개 파일 생성 프로세스로 나눌 뿐이며(수정 금지, 4개 이상 `IMAGE_WORKER_CAP_EXCEEDED`) agent가 아니다.
+5. **동시 실행(머신 전체):** 비-MCP 브라우저 레인(`music`, `flow`) 최대 3(owner 2026-11-24 "3개로", 레인마다 자기 ego Space) + 로컬/MCP 레인 1. 모든 이미지·영상 경로(`auto_mcp`·`runway_mcp`·`higgsfield_mcp`·`runway_unlimited_manual`)는 ego lite 브라우저 슬롯을 점유하지 않으며 브라우저 `PROVIDER_HOLD`의 영향을 받지 않는다. 브라우저 레인 = `music`, `flow`만 해당. 로컬 레인 = `planner`, `image_qc`, `seedance` prompting, `seedance_qc`, `package`, MCP/수동 보드 production 등. 같은 프로젝트의 같은 레인은 하나. `--parallel-browserless`는 비활성이다. 이미지 생성 worker는 활성 Image Creator가 고정한 프롬프트를 1~3개 파일 생성 프로세스로 나눌 뿐이며(수정 금지, 4개 이상 `IMAGE_WORKER_CAP_EXCEEDED`) agent가 아니다.
 6. 결과가 `NEEDS_USER`면 그 질문을 사용자에게 하고 승인 인용을 기록한 뒤 같은 레인을 다시 dispatch한다. `session_result.json`의 `reason_code`: SUBMITTED, HARVESTED, SLOT_BUSY, IN_QUEUE, ACCOUNT_WARNING, PROMPT_CLEAR_FAILED, BROWSER_UNAVAILABLE(ego lite 불가; 구 `ASIDE_UNAVAILABLE`은 읽을 때 이 코드로 바뀐다), UI_STALE, ATTACH_FAILED, NEEDS_USER, OTHER.
 7. `wait`는 죽은 세션을 STOPPED/DEAD_NO_RESULT로 전이시키고 pid 재사용을 감지한다. 장부(`state.json`) 손상은 `LEDGER_CORRUPT`로 중단한다.
-8. **프로바이더 기본값은 `auto_mcp`다**(Runway MCP + Higgsfield MCP 리셋 주기 우선 라우팅, 영상·이미지 공통, 모델은 owner 지정 필수; 기본 영상 프롬프트 규격은 Seedance 2.5). 단일 MCP 고정(`runway_mcp`, `higgsfield_mcp`), Google Flow(`flow`), Grok I2V(병렬 금지)는 사용자가 해당 프로젝트에서 명시할 때만 쓴다.
+8. **프로바이더 기본값은 `auto_mcp`다**(Runway MCP + Higgsfield MCP 리셋 주기 우선 라우팅, 영상·이미지 공통, 모델은 owner 지정 필수; 기본 영상 프롬프트 규격은 Seedance 2.5). 단일 MCP 고정(`runway_mcp`, `higgsfield_mcp`), 로컬 수동 Runway Unlimited 보드(`runway_unlimited_manual`, 웹 자동화 0%·15초 룰), Google Flow(`flow`), Grok I2V(병렬 금지)는 사용자가 해당 프로젝트에서 명시할 때만 쓴다.
 9. 사용자 요청마다 새 스킬이나 AGENTS 문서를 만들거나 늘리지 않는다. 규칙 변경은 기존 위치를 고친다(최신본만, 이력은 git).
 10. 진행 중 프로젝트는 내장 디스크 `~/Documents/Codex/vt-local/`, 편집물은 `~/Documents/Codex/edits/<slug>/`(프로젝트 `media/` 밖)에 둔다. 끝난 프로젝트는 `archive --project <p> [--edits <slug>]`로 SSD `/Volumes/gnudas-ssd/video-team/`에 옮기고, 다시 작업할 때는 `unarchive`로 가져온다. SSD가 막혀도 진행 중 작업은 멈추지 않는다. 규칙·`session_policy.json`·`mcp_credit_cycles.json`은 로컬 runtime 루트다.
 
 ### 1.0s 새 프로젝트 시작 (매번 이 순서)
 
 1. 새 영상 요청 = 새 대화 하나 = 그 프로젝트의 디렉터. 다른 프로젝트 대화에서 이어 시작하지 않는다.
-2. `video-codex-runtime init --slug <영문-slug> --brief "<요청 원문>" [--provider auto_mcp|runway_mcp|higgsfield_mcp] [--mode ...] --author claude`. 기본 생성 경로는 `--provider auto_mcp`이며, 작성 모드는 **항상 claude이며 묻지 않는다**(사용자 2026-11-23 "프롬프팅 모드는 무조건 클로드가 하도록 하자 선택없이"). codex는 사용자가 그 프로젝트에서 직접 요청할 때만 `author set-mode`로 바꾼다.
+2. `video-codex-runtime init --slug <영문-slug> --brief "<요청 원문>" [--provider auto_mcp|runway_mcp|higgsfield_mcp|runway_unlimited_manual] [--mode ...] --author claude`. 기본 생성 경로는 `--provider auto_mcp`이며, 작성 모드는 **항상 claude이며 묻지 않는다**(사용자 2026-11-23 "프롬프팅 모드는 무조건 클로드가 하도록 하자 선택없이"). codex는 사용자가 그 프로젝트에서 직접 요청할 때만 `author set-mode`로 바꾼다.
 3. P0·P1은 디렉터가 이 대화에서 한다(`runtime/templates/director.md`): 컨셉 3안 → 사용자 선택 → 잠금, 스타일 바이블 → 잠금.
 4. 이후 `next`의 `default_execution`을 반복한다.
 
@@ -60,9 +62,11 @@ P0 컨셉 선택, P2 콘티 승인(이미지 가이드 요약 포함), P4 선반
 - `standard_i2v`는 사용자가 명시 요청할 때만: 컷마다 source/styleframe을 만들고 QC해 입력으로 쓴다.
 - 진행 중 `No-I2V` 호출은 미제출 블록만 전환한다. 제출된 job·media는 보존한다.
 
-### 1.4 생성 길이 (100% 품질 집중 · 15초 묶음 룰 전면 폐기)
+### 1.4 생성 길이 (트랙별 분리: 크레딧 MCP 정밀 길이 vs Unlimited 수동 보드 15초 룰)
 
-**Unlimited 플랜과 15초 묶음 룰은 전면 폐기했다** (사용자 2026-12-05 "이제 언리미티드는 없으니까 워크플로우에서 언리미티드 로직은 없애, 이제 품질에 집중한다"). 모든 영상 생성은 100% 품질 중심으로 **그 장면에 최적인 숏 길이**만 정밀 생성한다(억지 15초 합치기 금지; 모델 최소·최대 제약만 준수: Seedance 2.5·MAGI-2·`runway:*`·`higgsfield:*` 4–30초, Seedance 2.0 5–15초). 모든 프로젝트는 `init` 시 크레딧제 품질 중심 duration lock(`billing_mode=credits`, `change_policy=credits_scene_needed_duration`)으로 초기화되며, P2 `storyboard` 잠금 시 각 블록의 승인 길이가 자동으로 `generation_duration_lock.json`에 동기화된다. 모든 pack은 `duration_sec`을 선언하고 `prompt_packet_utils.py attest --project <p>`가 lock과 일치해야 한다. 한 장면이 최선이면 `SINGLE_CONTINUOUS_SHOT`, 인과가 자연스럽게 이어질 때만 연속 컷을 `PLANNED_MULTI_SHOT_SOURCE`로 묶는다. 기존 클립의 문제 수정은 블록 전체가 아니라 **문제 숏만** 그 길이로 짧게 다시 만들어 편집에서 그 구간만 교체한다. 자연스러운 물건의 글자(키패드·키보드·게임 UI·줄자 등)처럼 편집·MG로 가릴 수 있거나 거슬리지 않는 것은 재생성하지 않고 사용자에게 목록으로 먼저 보인다.
+- **Track 1 — 크레딧제 듀얼 MCP (`auto_mcp` · `runway_mcp` · `higgsfield_mcp`, 기본)**: **15초 묶음 룰 없음** — 100% 품질 중심으로 그 장면에 최적인 숏 길이(모델 하한 이상: Seedance 2.5·MAGI-2·`runway:*`·`higgsfield:*` 4–30초, Seedance 2.0 5–15초)만 정밀 생성한다. `init` 시 `billing_mode=credits`, `change_policy=credits_scene_needed_duration`으로 초기화되며 P2 `storyboard` 잠금 시 각 블록 승인 길이가 `generation_duration_lock.json`에 자동 동기화된다. 기존 클립 수정은 블록 전체가 아니라 **문제 숏만** 그 길이로 짧게 재생성한다.
+- **Track 2 — 로컬 수동 보드 (`runway_unlimited_manual`, Unlimited Relaxed Mode)**: **15초 룰(`15s` 기본 lock · 멀티숏 패킹)을 준수한다** (owner 2026-12-05 "언리미티드는 다시 15초 룰 준수"). `init --provider runway_unlimited_manual` 시 `billing_mode=unlimited`, `default_duration_sec=15`로 초기화되며, 15초 미만은 `lock-duration --source user:<evidence>|brief:<artifact>`로만 낮출 수 있다(`planner_revision:` 단독 불가).
+- 공통: 모든 pack은 `duration_sec`을 선언하고 `prompt_packet_utils.py attest --project <p>`가 lock과 일치해야 한다. 한 장면이 최선이면 `SINGLE_CONTINUOUS_SHOT`, 인과가 맞을 때만 연속 컷을 `PLANNED_MULTI_SHOT_SOURCE`로 묶는다. 자연스러운 물건의 글자(키패드·키보드·게임 UI·줄자 등)처럼 편집·MG로 가릴 수 있거나 거슬리지 않는 것은 재생성하지 않고 사용자에게 목록으로 먼저 보인다.
 
 ### 1.5 모델
 
@@ -102,21 +106,22 @@ P0 컨셉 선택, P2 콘티 승인(이미지 가이드 요약 포함), P4 선반
 
 모니터·휴대폰·문서·서류·간판·명패·현수막·UI·칠판 등 글자가 들어갈 면은 이미지·영상 생성에서 **완전히 빈 면**(무지 종이, 빛만 나는 빈 화면, 무지 판)으로 만든다. 글자·숫자·기호·가짜 UI를 생성하지 않는다. 그 면에 보일 내용은 편집 단계에서 모션그래픽으로 얹는다. 프롬프트에는 빈 면을 명시하고, 블록/ref 문서에 '모션그래픽 얹을 자리'(컷·면·들어갈 내용)를 적는다. 사용자 2026-11-24: "텍스트 나오는 부분이 … 그런거는 블랭크로 나오게 하고 나중에 모션그래픽으로 얹는다 … 이미지도 동일".
 
-### 2.3 이미지
+### 2.3 이미지 (및 Runway 음성 TTS/SFX = 공식 MCP 전용)
 
-Image Creator가 `image-prompt` 스킬 구조로 **영어** 프롬프트를 쓴다. **생성 단일 표준은 듀얼 MCP(`auto_mcp`: Runway MCP `runway_mcp` + Higgsfield MCP `higgsfield_mcp`, 리셋 주기 빠른 쪽 우선 소진 후 자동 폴백 · Unlimited 폐기)**다(사용자 2026-12-05; **모델은 owner 지정 필수, 프로바이더·모델 간 임의 비교 생성 금지**). 실제 건물·장비·차량·로봇은 기사·공식·설계사·Commons 실사진을 `source_photos[]`로 준비하고, 선택된 MCP에 맞춰 참조를 첨부한다(Higgsfield MCP는 `media_import_url` 업로드 ID 사용, Runway MCP는 승인 참조 URL/자산 전달). 생성된 후보 이미지는 `media/04_images_candidates_이미지후보/`에 `media_registry.py ingest --provider <runway_mcp|higgsfield_mcp>:<model>`로 등록하고 `record-mcp-output --provider <runway_mcp|higgsfield_mcp>`로 기록한 뒤 Image QC를 거쳐 `promote`한다. 내장 `image_gen`은 사용자가 명시 요청할 때만 쓴다. 한 reference = 한 프롬프트 = 한 이미지(grid/contact sheet 금지). 반복 인물은 승인된 모델시트를 먼저 만들어 참조로 붙인다(`runtime/references/character_sheet_prompt_standard.md`). 참조 누락을 무참조 생성이나 임의 API로 바꾸지 않는다. 장소 참조에는 소품·종이 여백을 넣지 않는다.
+Image Creator가 `image-prompt` 스킬 구조로 **영어** 프롬프트를 쓴다. **이미지 생성(및 Runway 음성 TTS/SFX 생성)은 항상 공식 MCP**를 사용한다(owner 2026-12-05: "런웨이에서 그 이미지나 음성 생성시에는 mcp 써주고 이외는 기존 방식 유지" — 기본 `auto_mcp` 듀얼 MCP 리셋 주기 우선 라우팅, `runway_unlimited_manual` 프로젝트에서도 P3 이미지와 Runway 음성은 **공식 Runway MCP `runwayml`** 사용; **모델은 owner 지정 필수, 프로바이더·모델 간 임의 비교 생성 금지**). 실제 건물·장비·차량·로봇은 기사·공식·설계사·Commons 실사진을 `source_photos[]`로 준비하고, 선택된 MCP에 맞춰 참조를 첨부한다(Higgsfield MCP는 `media_import_url` 업로드 ID 사용, Runway MCP는 승인 참조 URL/자산 전달). 생성된 후보 이미지는 `media/04_images_candidates_이미지후보/`에 `media_registry.py ingest --provider <runway_mcp|higgsfield_mcp>:<model>`로 등록하고 `record-mcp-output --provider <runway_mcp|higgsfield_mcp>`로 기록한 뒤 Image QC를 거쳐 `promote`한다. 내장 `image_gen`은 사용자가 명시 요청할 때만 쓴다. 한 reference = 한 프롬프트 = 한 이미지(grid/contact sheet 금지). 반복 인물은 승인된 모델시트를 먼저 만들어 참조로 붙인다(`runtime/references/character_sheet_prompt_standard.md`). 참조 누락을 무참조 생성이나 임의 API로 바꾸지 않는다. 장소 참조에는 소품·종이 여백을 넣지 않는다.
 
-### 2.4 영상 프롬프트 (Seedance / 듀얼 MCP)
+### 2.4 영상 프롬프트 (Seedance / 듀얼 MCP / 수동 보드)
 
 - 모델 입력은 **영어만**. `preprod shelf-check`가 기계 검사한다(영어·NFC, 10000자 이하 — `auto_mcp`/`higgsfield_mcp`는 6,500자 권장 가이드 초과 시 advisory lint 경고, 첫 줄 `N seconds, ...`, `Shot k (a-bs):`, 숏별 shot size·angle·camera move·must-include, STYLE·IDENTITY 원문, `@ImageN`이 refs와 일치). 이어서 `prompt_packet_utils.attest` 통과 시 잠긴다. 규격 본문은 선택된 버전 스킬이 소유한다. 한 블록에서 두 버전을 함께 읽지 않는다. Higgsfield MAGI-2 제출 시에만 선반 파일은 그대로 두고 MCP 호출 payload에서 `@ImageN`을 `Image N`으로 어댑트한다.
 - `prompt_lint`가 사용자 거절 패턴(매끈 피부, 글자 생기는 소품, 화면 내용 묘사, 콧줄 문구, 외국 사무실, START_FRAME, 요청 없는 화면 글자, 장소 참조 소품·종이 여백, 과한 액션, 억지 메타포)을 `shelf-check`/`check`와 Claude 저작 프롬프트에서 경고한다. 의도된 예외는 블록 `lint_allow`로만 둔다. 장면은 `copy_line` 대사를 그대로 따른다.
 - 선반 작성 전 `knowledge-select`가 속성 기반으로 위키 발췌를 고른다(전체 위키 읽기 금지, 상세는 `--help`).
 
-### 2.5 P5 제작 — 듀얼 MCP 단일 표준 (`auto_mcp` · Unlimited 브라우저 폐기)
+### 2.5 P5 제작 — Track 1 듀얼 MCP (`auto_mcp` 기본) · Track 2 로컬 수동 보드 (`runway_unlimited_manual`)
 
-- **단일 표준 경로 (`auto_mcp` / 고정 `runway_mcp`·`higgsfield_mcp`)**: `video-codex-runtime next --project <p>`가 `mcp-cycles select`로 현재 우선 선택된 MCP(`runway_mcp` 또는 `higgsfield_mcp`)와 폴백 대상을 계산해 `MCP_VIDEO_PRODUCTION`(고정 시 `RUNWAY_MCP_VIDEO_PRODUCTION` / `HIGGSFIELD_MCP_VIDEO_PRODUCTION`)을 안내한다. 리셋일이 비어 있으면 `MCP_CYCLE_CONFIG_REQUIRED`, 양쪽 크레딧이 모두 마르면 `MCP_CREDITS_EXHAUSTED`로 차단한다. 각 released 블록에 대해 `preprod shelf-verify` 통과 → 선택된 MCP로 참조 첨부(Higgsfield는 `media_import_url`, Runway는 승인 참조) → **owner가 지정한 모델**로 품질 최적 길이만 생성(임의 비교 생성 금지, 선반 프롬프트 수정 금지; 1순위 크레딧 소진 시 `mcp-cycles set` 갱신 후 2순위 MCP로 자동 폴백) → 다운로드·`ffprobe` 검증 → `media_registry.py ingest --kind video --state candidate --provider <runway_mcp|higgsfield_mcp>:<model>` → `video-codex-runtime record-mcp-output --project <p> --block <B> --provider <runway_mcp|higgsfield_mcp> --model <model> --asset-id <AST_...> [--credits-used <N>] [--remaining-credits <N>]` → `seedance_qc`.
-- **퇴역 안내**: Unlimited 웹 브라우저 제작 루프(`video-codex-runtime produce`)와 프로젝트별 `drive_seedance.sh`는 퇴역했다(`PRODUCE_UNLIMITED_RETIRED`). 로그인·CAPTCHA·결제·권한·계정 제한은 자동 대기로 풀지 않는다. 정확한 사용자 행동을 적고 BLOCKED한다.
-- **브라우저 HOLD (비-MCP Ego Lite 전용):** 비-MCP 브라우저 레인(`music`, `flow`)에서 자동화/정지 경고가 보이면 `/Users/gnudas/Documents/Codex/video-team-runtime/PROVIDER_HOLD.json`을 기록하고 브라우저 레인 dispatch를 거부한다(MCP 이미지·영상 경로는 영향받지 않음). 해제는 사용자가 화면에서 처리한 뒤 `video-codex-runtime hold --clear --approval-quote "<사용자 원문>"`만 가능하다. 경고 우회·탐지 회피 금지.
+- **Track 1 — 자동/원격 듀얼 MCP (`auto_mcp` / 고정 `runway_mcp`·`higgsfield_mcp`)**: `video-codex-runtime next --project <p>`가 `mcp-cycles select`로 현재 우선 선택된 MCP(`runway_mcp` 또는 `higgsfield_mcp`)와 폴백 대상을 계산해 `MCP_VIDEO_PRODUCTION`(고정 시 `RUNWAY_MCP_VIDEO_PRODUCTION` / `HIGGSFIELD_MCP_VIDEO_PRODUCTION`)을 안내한다. 리셋일이 비어 있으면 `MCP_CYCLE_CONFIG_REQUIRED`, 양쪽 크레딧이 모두 마르면 `MCP_CREDITS_EXHAUSTED`로 차단한다. 각 released 블록에 대해 `preprod shelf-verify` 통과 → 선택된 MCP로 참조 첨부(Higgsfield는 `media_import_url`, Runway는 승인 참조) → **owner가 지정한 모델**로 크레딧제 최적 길이만 생성(임의 비교 생성 금지, 선반 프롬프트 수정 금지; 1순위 크레딧 소진 시 `mcp-cycles set` 갱신 후 2순위 MCP로 자동 폴백) → 다운로드·`ffprobe` 검증 → `media_registry.py ingest --kind video --state candidate --provider <runway_mcp|higgsfield_mcp>:<model>` → `video-codex-runtime record-mcp-output --project <p> --block <B> --provider <runway_mcp|higgsfield_mcp> --model <model> --asset-id <AST_...> [--credits-used <N>] [--remaining-credits <N>]` → `seedance_qc`.
+- **Track 2 — 로컬 수동 준비 보드 (`runway_unlimited_manual`, 웹 자동화 0% · 15초 룰 준수)**: `next`가 `RUNWAY_UNLIMITED_MANUAL_BOARD`를 반환한다. `video-codex-runtime manual-board --project <p>`로 `lanes/seedance/manual_board.html`(원클릭 복사 버튼·모델/비율/15s/해상도/오디오 설정·참조 PNG 경로·`prompt_lint` 확인)과 참조 폴더를 띄워 주면, **owner가 일반 브라우저의 Runway 웹(Relaxed Mode, 1인·1기기·단일 탭·직렬 실행)에서 수동 업로드·Generate·다운로드**한다. 다운로드 완료 후 `media_registry.py ingest --provider runway_unlimited_manual:<model>` + `video-codex-runtime record-manual-output --project <p> --block <B> --model <model> --asset-id <AST_...>`로 등록해 `seedance_qc`로 진행한다.
+- **웹 브라우저 자동화 완전 금지·퇴역**: Runway 웹 UI 자동 클릭·업로드·폴링(`produce` 루프, `drive_seedance.sh`, 자동 브라우저 제출)은 완전 금지·퇴역했다(`PRODUCE_UNLIMITED_RETIRED` / `MANUAL_BOARD_ONLY`). 로그인·CAPTCHA·결제·권한·계정 제한은 자동 대기로 풀지 않는다.
+- **브라우저 HOLD (비-MCP Ego Lite 전용):** 비-MCP 브라우저 레인(`music`, `flow`)에서 자동화/정지 경고가 보이면 `/Users/gnudas/Documents/Codex/video-team-runtime/PROVIDER_HOLD.json`을 기록하고 브라우저 레인 dispatch를 거부한다(MCP 및 로컬 수동 보드 경로는 영향받지 않음). 해제는 사용자가 화면에서 처리한 뒤 `video-codex-runtime hold --clear --approval-quote "<사용자 원문>"`만 가능하다. 경고 우회·탐지 회피 금지.
 
 ## 3. 미디어 (요약)
 

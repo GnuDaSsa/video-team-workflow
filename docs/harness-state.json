@@ -1,14 +1,14 @@
 {
-  "currentGoal": "Retire all Unlimited logic (15s packing, higgsfield_web, runway_ego, produce loop) and standardize video-team image/video generation on 100% quality-first dual MCP reset-cycle priority routing (auto_mcp: Runway MCP + Higgsfield MCP), restricting Ego Lite to non-MCP Suno/Flow only",
+  "currentGoal": "Standardize video-team generation on a 2-track Terms-compliant architecture: Track 1 default dual official MCP reset-cycle priority router (auto_mcp: Runway MCP + Higgsfield MCP, credit-based scene-optimal duration; Runway P3 images & voice/TTS/SFX always via Runway MCP) + Track 2 opt-in local manual board (runway_unlimited_manual: 0% web automation, manual-board HTML copy board, 15s packing rule), restricting Ego Lite strictly to non-MCP Suno/Flow",
   "status": "complete",
   "currentContract": "docs/contracts/2026-12-05-dual-mcp-cycle-priority-route.md",
   "blockers": [],
   "nextStep": "Owner provides monthly reset days for runway_mcp and higgsfield_mcp to record via `video-codex-runtime mcp-cycles set`, and approves pushing the local commits when ready.",
-  "lastUpdated": "2026-12-05T01:18:00+09:00",
+  "lastUpdated": "2026-12-05T01:30:00+09:00",
   "verification": {
     "lastResult": "PASS",
-    "lastCommand": "py_compile (workflow + live); unittest discover runtime/tests (356 OK after retiring Unlimited/15s/produce tests and adding 13 dual MCP tests); git diff --check; hash-verified live sync to video-team-runtime, Codex skills, GLOBAL_AGENTS, 4 bot SOUL.md files, and orca-video-bots/README.md + live CLI smoke test",
-    "notes": "Unlimited logic completely removed from active code, CLI, docs, skills, templates, and bots (minimal non-crashing read normalization preserved for historical manifests). No live paid MCP generation, no remote git push."
+    "lastCommand": "py_compile (workflow + live); unittest discover runtime/tests (357 OK including 14 dual MCP + runway_unlimited_manual 2-track tests); git diff --check; hash-verified live sync to video-team-runtime, Codex skills, GLOBAL_AGENTS, 4 bot SOUL.md files, and orca-video-bots/README.md + live CLI smoke test",
+    "notes": "Runway/Higgsfield web browser automation (runway_ego, higgsfield_web, produce loop) is retired and blocked fail-closed. Track 1 auto_mcp uses reset-cycle priority across official Runway/Higgsfield MCP; Track 2 runway_unlimited_manual generates manual_board.html for owner manual Relaxed Mode with 15s rule while still routing P3 images and voice/TTS/SFX via official Runway MCP. No live paid MCP generation, no remote git push."
   },
   "recentCloseouts": [
     {

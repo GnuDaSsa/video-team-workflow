@@ -153,7 +153,7 @@ def validate_concept(project: Path) -> list[str]:
         _need(e, bool(str(arc.get(beat) or '').strip()), f'concept_arc_missing:{beat}')
     _need(e, isinstance(data.get('must_avoid'), list), 'concept_missing:must_avoid')
     _need(e, data.get('music', 'track') in {'track', 'none'}, f'concept_bad_music:{data.get("music")}')
-    _need(e, data.get('generation_tier', 'Credits') in {'Credits', 'Explore Mode'},
+    _need(e, data.get('generation_tier', 'Credits') in {'Credits', 'Explore Mode', 'Relaxed Mode'},
           f'concept_bad_generation_tier:{data.get("generation_tier")}')
     if data.get('generation_provider') is not None:
         _need(e, data.get('generation_provider') in generation_settings.GENERATION_PROVIDERS,
@@ -492,9 +492,10 @@ def write_shelf_brief(project: Path, block_id: str) -> Path:
     out.mkdir(parents=True, exist_ok=True)
     gen = generation(project)
     provider = gen['provider']
+    is_manual_unlimited = provider == generation_settings.PROVIDER_RUNWAY_UNLIMITED_MANUAL
     settings = {
         'provider': provider,
-        'generation_tier': 'Credits',
+        'generation_tier': concept.get('generation_tier') or ('Relaxed Mode' if is_manual_unlimited else 'Credits'),
         'model': gen['model'], 'duration_sec': block['duration_sec'], 'aspect_ratio': concept['aspect_ratio'],
         'resolution': gen['resolution'] or (b.get('resolution') or '720p'), 'audio': 'OFF' if block['audio_route'] == 'silent' else 'ON',
         'mode': 'Multi-reference', 'audio_route': block['audio_route'],
@@ -505,10 +506,16 @@ def write_shelf_brief(project: Path, block_id: str) -> Path:
     shots = block['shots']
     header = (f'{block["duration_sec"]} seconds, one continuous shot:' if len(shots) == 1
               else f'{block["duration_sec"]} seconds, {len(shots)} shots:')
-    limit_note = (f'- Quality-first dual MCP route (`{provider}`: Runway MCP `runwayml` / Higgsfield MCP `higgsfield`). '
-                  f'Keep prompts within ~6,500 chars when Higgsfield MCP may run (hard limit {PROMPT_LIMIT} chars). '
-                  'No file names, paths, gate words or notes. Owner-designated model only (no comparison runs); '
-                  'if submitting to MAGI-2, adapt `@ImageN` to `Image N` in the payload while keeping `@ImageN` in the shelf.')
+    if is_manual_unlimited:
+        limit_note = (f'- Local manual Runway Unlimited board (`runway_unlimited_manual`, web automation 0%, '
+                      f'15s packing rule; max {PROMPT_LIMIT} chars). Owner copies this verified prompt via '
+                      '`video-codex-runtime manual-board` into a regular browser Relaxed Mode tab (single tab, serial). '
+                      'No file names, paths, gate words or notes.')
+    else:
+        limit_note = (f'- Quality-first dual MCP route (`{provider}`: Runway MCP `runwayml` / Higgsfield MCP `higgsfield`). '
+                      f'Keep prompts within ~6,500 chars when Higgsfield MCP may run (hard limit {PROMPT_LIMIT} chars). '
+                      'No file names, paths, gate words or notes. Owner-designated model only (no comparison runs); '
+                      'if submitting to MAGI-2, adapt `@ImageN` to `Image N` in the payload while keeping `@ImageN` in the shelf.')
     lines = [f'# Shelf brief {block_id} (generated; do not edit)', '',
              f'Provider route: `{provider}` | Model: `{gen["model"]}` | Duration: `{block["duration_sec"]}s`.',
              'Write `prompt.txt` in English. Production will submit it unchanged.', '',

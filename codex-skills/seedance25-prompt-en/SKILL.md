@@ -23,15 +23,17 @@ silently migrate a generic Seedance or 2.0 job to this skill.
 ## Shared authority
 
 The current video-team runtime `AGENTS.md` continues to own rails, lane order,
-the quality-first dual MCP generation standard (**`auto_mcp`**, owner 2026-12-05:
-Runway MCP `runwayml` + Higgsfield MCP `higgsfield` prioritized by soonest reset
-cycle with automatic fallback on credit exhaustion; Unlimited plans and 15 s
-packing are retired), media registry, duration locks, safety, approvals, and
-spawn policy. This skill owns only the version-specific prompt and Runway production
-decisions (with P5 routed exclusively through dual MCP). P5 submits the attested shelf exclusively via the active MCP
-(scene-optimal duration >=4 s, owner-designated model only, no comparison runs,
-~6,500-char prompt guideline when Higgsfield MCP may run, `media_registry.py`
-ingest + `record-mcp-output --provider <runway_mcp|higgsfield_mcp>`).
+the 2-track Terms-compliant generation standard (owner 2026-12-05: Track 1
+**dual official MCP `auto_mcp`** [Runway MCP `runwayml` + Higgsfield MCP
+`higgsfield` prioritized by soonest reset cycle with automatic fallback, credit-based
+scene-optimal duration >=4 s; Runway P3 images & voice/TTS/SFX always use Runway MCP];
+Track 2 **local manual board `runway_unlimited_manual`** [0% web automation,
+`manual-board` HTML copy board + **15 s packing rule**]), media registry, duration
+locks, safety, approvals, and spawn policy. This skill owns
+only the version-specific prompt and Runway production decisions. Automated Runway web clicking/uploading/`produce`
+is prohibited; P5 runs either via active MCP (`media_registry.py` ingest +
+`record-mcp-output --provider <runway_mcp|higgsfield_mcp>`) or via `manual-board`
++ `record-manual-output`.
 
 Do not copy the 2.0 shared contract wholesale: it includes deliberate 2.0 model
 and queue assumptions. Reuse only the version-neutral creative adapters when
