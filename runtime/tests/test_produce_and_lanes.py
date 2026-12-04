@@ -53,9 +53,12 @@ class Base(unittest.TestCase):
 
 class LaneResourceTests(Base):
     def test_owner_resource_classes(self):
-        self.assertEqual(vcr.owner_resource('seedance', 'production'), 'browser')
+        # Image/video production runs via dual MCP (local); only pure non-MCP tools (music, flow) use Ego Lite browser.
+        self.assertEqual(vcr.owner_resource('seedance', 'production'), 'local')
+        self.assertEqual(vcr.owner_resource('image_creator_01', 'production'), 'local')
         self.assertEqual(vcr.owner_resource('seedance', 'prompting'), 'local')
         self.assertEqual(vcr.owner_resource('music', 'lane'), 'browser')
+        self.assertEqual(vcr.owner_resource('flow', 'lane'), 'browser')
         self.assertEqual(vcr.owner_resource('image_qc', 'lane'), 'local')
         self.assertEqual(vcr.owner_resource('seedance_qc', None), 'local')
 
@@ -76,19 +79,21 @@ class LaneResourceTests(Base):
             return json.loads(out.getvalue())
 
     def test_fourth_browser_lane_is_refused_but_local_lane_runs(self):
-        # owner 2026-11-24: up to three browser lanes (own ego spaces) run at once
+        # owner 2026-11-24 / 2026-12-05: up to three non-MCP Ego Lite browser lanes (music/flow) + 1 local/MCP lane
         two = [{'lane': 'music', 'pid': 1, 'phase': 'lane'},
-               {'lane': 'image_creator_01', 'pid': 2, 'phase': 'production', 'route_key': 'image_creator_01:production'}]
-        out = self._dispatch('seedance', 'production', two)
+               {'lane': 'flow', 'pid': 2, 'phase': 'lane'}]
+        out = self._dispatch('music', None, two)
         self.assertEqual(out['skipped'][0]['reason'], 'TEST_STOP')  # third browser lane passes the cap
         three = two + [{'lane': 'flow', 'pid': 3, 'phase': 'lane'}]
         with self.assertRaises(SystemExit) as cm:
-            self._dispatch('seedance', 'production', three)
+            self._dispatch('music', None, three)
         self.assertIn('SEQUENTIAL_OWNER_EXISTS', str(cm.exception))
         self.assertIn('3 browser lane owner(s)', str(cm.exception))
-        # a local lane passes the owner check (and stops at the stubbed gate)
+        # local and MCP lanes pass the browser cap check (stopping at the stubbed gate)
         out = self._dispatch('image_qc', None, three)
         self.assertEqual(out['skipped'][0]['reason'], 'TEST_STOP')
+        out_mcp = self._dispatch('seedance', 'production', three)
+        self.assertEqual(out_mcp['skipped'][0]['reason'], 'TEST_STOP')
 
     def test_caps_are_three_browser_one_local(self):
         self.assertEqual((lane_sessions.BROWSER_LANE_CAP, lane_sessions.LOCAL_LANE_CAP), (3, 1))
@@ -102,9 +107,11 @@ class LaneResourceTests(Base):
     def test_hold_refuses_browser_lanes_only(self):
         lane_sessions.write_hold('ACCOUNT_WARNING', self.project, 'Are you using an autoclicker?')
         with self.assertRaises(SystemExit) as cm:
-            self._dispatch('seedance', 'production', [])
+            self._dispatch('music', None, [])
         self.assertIn('PROVIDER_HOLD', str(cm.exception))
+        # Local and dual-MCP lanes are never blocked by browser PROVIDER_HOLD.
         self.assertEqual(self._dispatch('image_qc', None, [])['skipped'][0]['reason'], 'TEST_STOP')
+        self.assertEqual(self._dispatch('seedance', 'production', [])['skipped'][0]['reason'], 'TEST_STOP')
 
     def test_unreadable_hold_still_holds_and_lane_cannot_clear(self):
         self.hold.write_text('{', encoding='utf-8')
@@ -116,7 +123,7 @@ class LaneResourceTests(Base):
 
     def test_unknown_owner_phase_counts_as_browser(self):
         self.assertEqual(vcr.owner_resource('seedance', 'lane'), 'browser')
-        self.assertEqual(vcr.owner_resource('image_creator_01', 'lane', 'image_creator_01:production'), 'browser')
+        self.assertEqual(vcr.owner_resource('seedance', 'unknown_phase'), 'browser')
 
     def test_hold_clear_needs_user_quote_and_archives(self):
         lane_sessions.write_hold('ACCOUNT_WARNING', self.project, 'warning text')
@@ -161,109 +168,13 @@ class WaitAndLedgerTests(Base):
 
 
 class ProduceLoopTests(Base):
-    """A fake Runway: each dispatch runs the session the producer asked for."""
+    """Runway Unlimited browser `produce` loop is retired (owner 2026-12-05); dual MCP replaces it."""
 
-    def run_produce(self, results, released=('B01', 'B02'), **kw):
-        clock = FakeClock()
-        calls = []
-        results = list(results)
-
-        def fake_run(cmd, capture_output, text):
-            jobs = self.state['provider_jobs']
-            waiting = [j for j in jobs if not j.get('downloaded')]
-            produced = {j['block_id'] for j in jobs}
-            need = [b for b in released if b not in produced]
-            res = results.pop(0)
-            if res.get('result') is None:
-                (self.project / 'lanes' / 'seedance' / 'session_result.json').unlink(missing_ok=True)
-            calls.append({'t': clock.t, 'need': need, 'waiting': [j['block_id'] for j in waiting], 'res': res})
-            if res.get('harvest'):
-                for j in waiting:
-                    j['downloaded'] = True
-            if res.get('submit') and need:
-                jobs.append({'block_id': need[0], 'clicked_at': clock.t.isoformat(), 'downloaded': False})
-            self.save_state()
-            if res.get('result') is not None:
-                (self.project / 'lanes' / 'seedance' / 'session_result.json').write_text(
-                    json.dumps(res['result'], ensure_ascii=False), encoding='utf-8')
-            clock.sleep(300)  # the session itself takes five minutes
-            if res.get('skip'):
-                return SimpleNamespace(returncode=0, stdout=json.dumps({'launched': [], 'skipped': [{}]}), stderr='')
-            return SimpleNamespace(returncode=0, stdout=json.dumps({'launched': [{'blocks': need[:1], 'harvest': []}]}),
-                                   stderr='')
-
-        def fake_wait(project, lane, alive, timeout_min=5):
-            return {'running': False, 'result': lane_sessions.read_result(project, lane) or {'status': 'NO_RESULT'}}
-
-        rows = [{'block_id': b, 'state': 'RELEASED'} for b in released]
-        args = SimpleNamespace(project=str(self.project), credits=False, first_check_min=None, recheck_min=None,
-                               max_sessions=20, session_timeout_min=60, owner_wait_sec=180, **kw)
-        with mock.patch.object(vcr, '_now', clock.now), mock.patch.object(vcr, '_sleep', clock.sleep), \
-                mock.patch.object(vcr.preprod, 'is_preprod_project', return_value=True), \
-                mock.patch.object(vcr.preprod, 'generation', return_value={'model': 'Seedance 2.5'}), \
-                mock.patch.object(vcr.preprod, 'released_blocks', return_value=list(released)), \
-                mock.patch.object(vcr.preprod, 'shelf_rows', return_value=rows), \
-                mock.patch.object(vcr.subprocess, 'run', side_effect=fake_run), \
-                mock.patch.object(vcr.lane_sessions, 'wait', side_effect=fake_wait), \
-                contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaises(SystemExit) as cm:
-                vcr.produce(args)
-        return cm.exception.code, calls, clock
-
-    def test_steady_state_partial_submitted_is_success_three_blocks(self):
-        sub = {'status': 'PARTIAL', 'reason_code': 'SUBMITTED', 'summary': 'B 제출. 자동클릭 경고 없음.'}
-        code, calls, clock = self.run_produce([
-            {'submit': True, 'result': sub},                                     # B01 Generate
-            {'harvest': True, 'submit': True, 'result': sub},                    # B01 down + B02 Generate
-            {'harvest': True, 'submit': True, 'result': {**sub, 'summary': 'prompt_lint 경고 2건, ffprobe 경고 1건'}},
-            {'result': {'status': 'PARTIAL', 'reason_code': 'IN_QUEUE', 'summary': 'B03 In queue'}},
-            {'harvest': True, 'result': {'status': 'DONE', 'reason_code': 'HARVESTED', 'summary': 'B03 다운로드'}},
-        ], released=('B01', 'B02', 'B03'))
-        self.assertEqual(code, 0)
-        self.assertEqual(len(calls), 5)
-        self.assertFalse(self.hold.exists())
-        # no session starts until 65 min after the click (2.5 Unlimited), then rechecks every 20 min
-        self.assertGreaterEqual(calls[1]['t'] - calls[0]['t'], dt.timedelta(minutes=65))
-        self.assertGreaterEqual(calls[4]['t'] - calls[3]['t'], dt.timedelta(minutes=20))
-
-    def test_warning_prose_without_reason_code_stops_without_hold(self):
-        code, calls, _ = self.run_produce([
-            {'submit': True, 'result': {'status': 'PARTIAL', 'summary': '화면에 autoclicker 경고 같은 창'}}])
-        self.assertEqual((code, len(calls)), (2, 1))
-        self.assertFalse(self.hold.exists())
-
-    def test_gate_skip_is_refused_not_misread(self):
-        stale = {'status': 'DONE', 'reason_code': 'SUBMITTED', 'summary': 'old'}
-        (self.project / 'lanes' / 'seedance' / 'session_result.json').write_text(json.dumps(stale))
-        code, calls, _ = self.run_produce([{'skip': True, 'result': stale}])
-        self.assertEqual((code, len(calls)), (5, 1))
-
-    def test_lost_session_is_not_resubmitted(self):
-        code, calls, _ = self.run_produce([{'result': None}])
-        self.assertEqual((code, len(calls)), (4, 1))
-
-    def test_warning_in_session_holds_everything(self):
-        code, calls, _ = self.run_produce([
-            {'result': {'status': 'STOPPED', 'reason_code': 'ACCOUNT_WARNING', 'summary': 'Are you using an autoclicker?'}},
-        ])
-        self.assertEqual(code, 3)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(json.loads(self.hold.read_text())['reason'], 'ACCOUNT_WARNING')
-
-    def test_existing_hold_starts_no_session(self):
-        lane_sessions.write_hold('ACCOUNT_WARNING', self.project, 'x')
-        code, calls, _ = self.run_produce([])
-        self.assertEqual((code, calls), (3, []))
-
-    def test_two_unexplained_failures_stop(self):
-        bad = {'result': {'status': 'PARTIAL', 'reason_code': 'ATTACH_FAILED', 'summary': '첨부 실패'}}
-        code, calls, _ = self.run_produce([bad, bad])
-        self.assertEqual((code, len(calls)), (4, 2))
-
-    def test_needs_user_stops(self):
-        code, _, _ = self.run_produce([{'result': {'status': 'NEEDS_USER', 'reason_code': 'NEEDS_USER',
-                                                   'summary': '로그인', 'question_for_user': 'Runway 로그인?'}}])
-        self.assertEqual(code, 2)
+    def test_produce_command_refuses_cleanly_as_retired(self):
+        args = SimpleNamespace(project=str(self.project), credits=True, first_check_min=None, recheck_min=None,
+                               max_sessions=5, session_timeout_min=10, owner_wait_sec=10)
+        with self.assertRaisesRegex(SystemExit, 'PRODUCE_UNLIMITED_RETIRED'):
+            vcr.produce(args)
 
 
 if __name__ == '__main__':

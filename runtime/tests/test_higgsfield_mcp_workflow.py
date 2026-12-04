@@ -253,8 +253,8 @@ class HiggsfieldMcpDefaultWorkflowTests(unittest.TestCase):
         self.assertEqual(nxt_p5['default_execution']['pending_blocks'], ['B01', 'B02'])
         self.assertIn('shelf-verify', nxt_p5['default_execution']['commands'][0])
 
-        # Runway produce loop must refuse higgsfield_mcp projects cleanly.
-        with self.assertRaisesRegex(SystemExit, 'PRODUCE_RUNWAY_ONLY'):
+        # Retired Unlimited produce loop must refuse cleanly.
+        with self.assertRaisesRegex(SystemExit, 'PRODUCE_UNLIMITED_RETIRED'):
             vcr.produce(SimpleNamespace(project=str(project), credits=True, first_check_min=None,
                                         recheck_min=None, max_sessions=5, session_timeout_min=10, owner_wait_sec=10))
 
@@ -279,33 +279,26 @@ class HiggsfieldMcpDefaultWorkflowTests(unittest.TestCase):
         self.assertEqual(nxt_qc['default_execution']['action'], 'DISPATCH_LANE_SESSION')
         self.assertIn('--lanes seedance_qc', nxt_qc['default_execution']['commands'][0])
 
-    def test_higgsfield_mcp_is_local_resource_not_blocked_by_runway_hold_or_ego(self) -> None:
-        project = self._init(slug='hf-dispatch')
+    def test_higgsfield_mcp_is_local_resource_not_blocked_by_browser_hold_or_ego(self) -> None:
+        project = self._init(slug='hf-dispatch', provider='higgsfield_mcp')
         self.assertEqual(vcr.owner_resource('seedance', 'production', provider='higgsfield_mcp'), 'local')
         self.assertEqual(vcr.owner_resource('image_creator_01', 'production', provider='higgsfield_mcp'), 'local')
-        self.assertEqual(vcr.owner_resource('seedance', 'production', provider='higgsfield_web'), 'browser')
-        self.assertEqual(vcr.owner_resource('seedance', 'production', provider='runway_ego'), 'browser')
         self.assertEqual(vcr.owner_resource('music', 'lane', provider='higgsfield_mcp'), 'browser')
         self.assertEqual(vcr.owner_resource('flow', 'lane', provider='higgsfield_mcp'), 'browser')
 
-        # Even when Runway PROVIDER_HOLD is active and EGO_CLI / Runway helper are missing,
-        # higgsfield_mcp passes browser_stack_problem and is not blocked by Runway hold.
-        lane_sessions.write_hold('ACCOUNT_WARNING', project, 'Runway suspended')
+        # Even when browser PROVIDER_HOLD is active and EGO_CLI is missing,
+        # MCP image/video production passes browser_stack_problem while pure browser lanes (music/flow) check EGO_CLI.
+        lane_sessions.write_hold('ACCOUNT_WARNING', project, 'Browser hold')
         with mock.patch.object(lane_sessions, 'EGO_CLI', self.root / 'missing-ego'):
             self.assertEqual(lane_sessions.browser_stack_problem('seedance:production', provider='higgsfield_mcp'), '')
-            self.assertIn('EGO_BROWSER_UNAVAILABLE',
-                          lane_sessions.browser_stack_problem('seedance:production', provider='higgsfield_web'))
-            self.assertIn('EGO_BROWSER_UNAVAILABLE',
-                          lane_sessions.browser_stack_problem('seedance:production', provider='runway_ego'))
+            self.assertIn('EGO_BROWSER_UNAVAILABLE', lane_sessions.browser_stack_problem('music'))
+            self.assertIn('EGO_BROWSER_UNAVAILABLE', lane_sessions.browser_stack_problem('flow'))
 
-        # higgsfield_web requires EGO_CLI, NOT the Runway helper.
         fake_ego = self.root / 'ego-browser'
         fake_ego.write_text('#!/bin/sh\n', encoding='utf-8')
-        with mock.patch.object(lane_sessions, 'EGO_CLI', fake_ego), \
-                mock.patch.object(lane_sessions, 'LIVE_RUNWAY_HELPER', self.root / 'missing-helper.py'):
-            self.assertEqual(lane_sessions.browser_stack_problem('seedance:production', provider='higgsfield_web'), '')
-            self.assertIn('EGO_MIGRATION_INCOMPLETE',
-                          lane_sessions.browser_stack_problem('seedance:production', provider='runway_ego'))
+        with mock.patch.object(lane_sessions, 'EGO_CLI', fake_ego):
+            self.assertEqual(lane_sessions.browser_stack_problem('music'), '')
+            self.assertEqual(lane_sessions.browser_stack_problem('flow'), '')
 
     def test_higgsfield_prompt_over_6500_emits_advisory_lint_warning_only(self) -> None:
         project = self._init(slug='hf-lint')
@@ -325,24 +318,26 @@ class HiggsfieldMcpDefaultWorkflowTests(unittest.TestCase):
         warnings = preprod.lint_warnings(project, 'shelf', 'B01')
         self.assertTrue(any(w['id'] == 'higgsfield_prompt_over_6500' for w in warnings), warnings)
 
-    def test_workflow_docs_declare_higgsfield_mcp_default_and_preserve_auxiliary_routes(self) -> None:
+    def test_workflow_docs_declare_dual_mcp_standard_and_retire_unlimited(self) -> None:
         agents = (ROOT / 'runtime/AGENTS.md').read_text(encoding='utf-8')
-        for marker in ('Higgsfield MCP', 'higgsfield_mcp', 'media_import_url',
-                       'higgsfield_web', 'runway_ego', 'PROVIDER_HOLD', 'Suno'):
+        for marker in ('Higgsfield MCP', 'Runway MCP', 'auto_mcp', 'higgsfield_mcp', 'runway_mcp',
+                       'media_import_url', 'Suno'):
             self.assertIn(marker, agents)
         img_tpl = (ROOT / 'runtime/templates/image_creator.md').read_text(encoding='utf-8')
-        self.assertIn('higgsfield_mcp', img_tpl)
+        self.assertIn('auto_mcp', img_tpl)
         self.assertIn('media_import_url', img_tpl)
-        self.assertIn('runway_ego', img_tpl)
+        self.assertNotIn('higgsfield_web', img_tpl)
+        self.assertNotIn('runway_ego', img_tpl)
         vid_tpl = (ROOT / 'runtime/templates/seedance.md').read_text(encoding='utf-8')
-        self.assertIn('HIGGSFIELD_MCP_VIDEO_PRODUCTION', vid_tpl)
         self.assertIn('MCP_VIDEO_PRODUCTION', vid_tpl)
         self.assertIn('record-mcp-output', vid_tpl)
-        self.assertIn('runway_ego', vid_tpl)
+        self.assertNotIn('higgsfield_web', vid_tpl)
+        self.assertNotIn('runway_ego', vid_tpl)
         vd = (ROOT / 'codex-skills/videodirector/SKILL.md').read_text(encoding='utf-8')
         self.assertIn('Higgsfield MCP', vd)
         self.assertIn('Runway MCP', vd)
-        self.assertIn('higgsfield_web', vd)
+        self.assertNotIn('higgsfield_web', vd)
+        self.assertNotIn('runway_ego', vd)
 
 
 if __name__ == '__main__':

@@ -90,7 +90,7 @@ class RuntimeV4Tests(unittest.TestCase):
         self,
         slug: str = '테스트영상',
         mode: str = video_codex_runtime.STANDARD_I2V_MODE,
-        provider: str = generation_settings.PROVIDER_RUNWAY_EGO,
+        provider: str = generation_settings.DEFAULT_GENERATION_PROVIDER,
     ) -> Path:
         old_root = video_codex_runtime.PROJECT_ROOT
         video_codex_runtime.PROJECT_ROOT = self.root / 'projects'
@@ -155,8 +155,9 @@ class RuntimeV4Tests(unittest.TestCase):
         duration_lock = json.loads(
             generation_settings.duration_lock_path(project).read_text(encoding='utf-8'))
         self.assertEqual(duration_lock['status'], 'LOCKED')
-        self.assertEqual(duration_lock['default_duration_sec'], 15)
-        self.assertEqual(duration_lock['source'], 'workflow_default:seedance_15s')
+        self.assertEqual(duration_lock['billing_mode'], 'credits')
+        self.assertEqual(duration_lock['change_policy'], generation_settings.CREDIT_CHANGE_POLICY)
+        self.assertIsNone(duration_lock['default_duration_sec'])
         self.assertTrue((project / media_registry.REGISTRY_NAME).is_file())
         for folder_name in media_registry.FOLDERS.values():
             self.assertTrue((project / 'media' / folder_name).is_dir(), folder_name)
@@ -358,9 +359,20 @@ class RuntimeV4Tests(unittest.TestCase):
         })
         self.assertEqual(prompt_packet_utils.validate_seedance(pack), [])
 
-        planner_shortened = {**pack, 'duration_sec': 10}
-        errors = prompt_packet_utils.validate_seedance(planner_shortened)
-        self.assertTrue(any('multi_shot_source_requires_15s' in e for e in errors))
+        # Quality-first credit mode (no 15s Unlimited packing): 10s multi-shot is valid for Seedance 2.0,
+        # while durations below model min (4s for 2.0) or above cap (16s for 2.0) fail closed.
+        short_scene_plan = json.loads(json.dumps(pack))
+        short_scene_plan['duration_sec'] = 10
+        short_scene_plan['prompt'] = short_scene_plan['prompt'].replace('15초', '10초')
+        short_scene_plan['scene_plan'][0]['end_sec'] = 3
+        short_scene_plan['scene_plan'][1]['start_sec'] = 3
+        short_scene_plan['scene_plan'][1]['end_sec'] = 6
+        short_scene_plan['scene_plan'][2]['start_sec'] = 6
+        short_scene_plan['scene_plan'][2]['end_sec'] = 10
+        self.assertEqual(prompt_packet_utils.validate_seedance(short_scene_plan), [])
+        too_short = {**pack, 'duration_sec': 4}
+        errors = prompt_packet_utils.validate_seedance(too_short)
+        self.assertTrue(any('duration_under_model_min' in e or 'multi_shot_20_duration_out_of_range' in e for e in errors))
 
         bad_scene_plan = json.loads(json.dumps(pack))
         bad_scene_plan['scene_plan'][1]['covered_cuts'] = ['C01']
@@ -373,9 +385,13 @@ class RuntimeV4Tests(unittest.TestCase):
         project = self.init_with_runtime('시간출처테스트')
         with self.assertRaisesRegex(ValueError, 'DURATION_LOCK_SOURCE_INVALID'):
             generation_settings.lock_duration(project, 15, 'inferred_from_prompt')
-        with self.assertRaisesRegex(ValueError, 'SHORTER_DURATION_EXPLICIT_USER_OR_BRIEF_REQUIRED'):
-            generation_settings.lock_duration(
-                project, 10, 'planner_revision:complexity_inference_not_allowed')
+        with self.assertRaisesRegex(ValueError, 'DURATION_OUT_OF_RANGE'):
+            generation_settings.lock_duration(project, 3, 'user:too-short')
+        # Unlimited 15s floor is retired: planner_revision can lock a quality-optimal 10s duration cleanly.
+        opt = generation_settings.lock_duration(
+            project, 10, 'planner_revision:quality_optimal_10s')
+        self.assertEqual(opt['default_duration_sec'], 10)
+        self.assertEqual(opt['billing_mode'], 'credits')
 
         lock_path = generation_settings.duration_lock_path(project)
         broken = json.loads(lock_path.read_text(encoding='utf-8'))
@@ -388,9 +404,9 @@ class RuntimeV4Tests(unittest.TestCase):
         first = generation_settings.lock_duration(
             project, 15, 'brief:brief.md#provider-duration')
         second = generation_settings.lock_duration(
-            project, 10, 'user:conversation_explicit_10s_override')
-        self.assertEqual(first['revision'], 2)
-        self.assertEqual(second['revision'], 3)
+            project, 8, 'user:conversation_explicit_8s_override')
+        self.assertEqual(first['revision'], 3)
+        self.assertEqual(second['revision'], 4)
         self.assertEqual(second['revision_history'][-1]['default_duration_sec'], 15)
 
     def test_knowledge_router_selects_only_matching_bounded_packet(self) -> None:

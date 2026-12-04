@@ -23,18 +23,15 @@ silently migrate a generic Seedance or 2.0 job to this skill.
 ## Shared authority
 
 The current video-team runtime `AGENTS.md` continues to own rails, lane order,
-default generation route (**dual MCP `auto_mcp`** since 2026-12-05: Runway MCP
-`runwayml` + Higgsfield MCP `higgsfield` prioritized by soonest reset cycle with
-automatic fallback on credit exhaustion; pinned `runway_mcp`/`higgsfield_mcp` and
-ego lite `higgsfield_web`/`runway_ego` only when explicitly selected),
-media registry, duration locks, safety, approvals, and spawn policy. This skill
-owns only the version-specific prompt and Runway production decisions. When
-running on MCP routes (`auto_mcp`/`runway_mcp`/`higgsfield_mcp`), P5 submits the
-attested shelf via the selected MCP (credit-based duration >=4 s, owner-designated
-model only, no comparison runs, ~6,500-char prompt guideline when Higgsfield MCP
-may run, `media_registry.py` ingest + `record-mcp-output --provider <runway_mcp|higgsfield_mcp>`).
-When `runway_ego` (legacy/recovery browser) is selected, keep one agent, one
-sequential lane, and one bound Runway page in the lane's own ego lite space.
+the quality-first dual MCP generation standard (**`auto_mcp`**, owner 2026-12-05:
+Runway MCP `runwayml` + Higgsfield MCP `higgsfield` prioritized by soonest reset
+cycle with automatic fallback on credit exhaustion; Unlimited plans and 15 s
+packing are retired), media registry, duration locks, safety, approvals, and
+spawn policy. This skill owns only the version-specific prompt and Runway production
+decisions (with P5 routed exclusively through dual MCP). P5 submits the attested shelf exclusively via the active MCP
+(scene-optimal duration >=4 s, owner-designated model only, no comparison runs,
+~6,500-char prompt guideline when Higgsfield MCP may run, `media_registry.py`
+ingest + `record-mcp-output --provider <runway_mcp|higgsfield_mcp>`).
 
 Do not copy the 2.0 shared contract wholesale: it includes deliberate 2.0 model
 and queue assumptions. Reuse only the version-neutral creative adapters when

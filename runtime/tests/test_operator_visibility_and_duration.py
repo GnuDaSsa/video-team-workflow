@@ -30,21 +30,28 @@ KOREAN_PROMPT = (
 
 
 class OperatorVisibilityAndDurationTests(unittest.TestCase):
-    def test_manual_short_duration_without_user_or_brief_is_rejected(self) -> None:
+    def test_quality_first_duration_allows_10s_and_rejects_invalid_source_or_bounds(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             project = Path(td)
             (project / 'manifest.json').write_text('{}', encoding='utf-8')
             (project / 'state.json').write_text('{}', encoding='utf-8')
             lock = generation_settings.initialize_duration_lock(project)
+            self.assertEqual(lock['billing_mode'], 'credits')
+            # Quality-first credit mode allows any valid duration (4..30s) with valid source prefix.
             lock['default_duration_sec'] = 10
-            lock['source'] = 'planner_revision:manual-json-edit'
+            lock['source'] = 'planner_revision:scene-optimal-10s'
             path = generation_settings.duration_lock_path(project)
             path.write_text(json.dumps(lock, ensure_ascii=False), encoding='utf-8')
-
             errors, _snapshot = generation_settings.validate_duration_lock(project)
+            self.assertEqual(errors, [])
 
-            self.assertIn(
-                'duration_lock_shorter_without_explicit_user_or_brief', errors)
+            # Invalid source and sub-4s durations still fail closed.
+            lock['source'] = 'guessed'
+            lock['default_duration_sec'] = 3
+            path.write_text(json.dumps(lock, ensure_ascii=False), encoding='utf-8')
+            errors_bad, _ = generation_settings.validate_duration_lock(project)
+            self.assertIn('duration_lock_source_invalid', errors_bad)
+            self.assertTrue(any('duration_lock_invalid_default' in e for e in errors_bad))
 
     def test_paste_prompt_requires_txt_and_nfc(self) -> None:
         with tempfile.TemporaryDirectory() as td:

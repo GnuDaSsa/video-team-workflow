@@ -153,7 +153,7 @@ def validate_concept(project: Path) -> list[str]:
         _need(e, bool(str(arc.get(beat) or '').strip()), f'concept_arc_missing:{beat}')
     _need(e, isinstance(data.get('must_avoid'), list), 'concept_missing:must_avoid')
     _need(e, data.get('music', 'track') in {'track', 'none'}, f'concept_bad_music:{data.get("music")}')
-    _need(e, data.get('generation_tier', 'Explore Mode') in {'Explore Mode', 'Credits'},
+    _need(e, data.get('generation_tier', 'Credits') in {'Credits', 'Explore Mode'},
           f'concept_bad_generation_tier:{data.get("generation_tier")}')
     if data.get('generation_provider') is not None:
         _need(e, data.get('generation_provider') in generation_settings.GENERATION_PROVIDERS,
@@ -494,27 +494,21 @@ def write_shelf_brief(project: Path, block_id: str) -> Path:
     provider = gen['provider']
     settings = {
         'provider': provider,
+        'generation_tier': 'Credits',
         'model': gen['model'], 'duration_sec': block['duration_sec'], 'aspect_ratio': concept['aspect_ratio'],
         'resolution': gen['resolution'] or (b.get('resolution') or '720p'), 'audio': 'OFF' if block['audio_route'] == 'silent' else 'ON',
         'mode': 'Multi-reference', 'audio_route': block['audio_route'],
     }
-    tier = concept.get('generation_tier') or ('Credits' if generation_settings.is_mcp_provider(provider) else None)
-    if tier:
-        settings['generation_tier'] = tier
     write_json(out / 'settings.json', settings)
     write_json(out / 'refs.json', {'block_id': block_id, 'references': rows})
     chars = {c['id']: c for c in b.get('characters') or []}
     shots = block['shots']
     header = (f'{block["duration_sec"]} seconds, one continuous shot:' if len(shots) == 1
               else f'{block["duration_sec"]} seconds, {len(shots)} shots:')
-    if generation_settings.is_mcp_provider(provider):
-        limit_note = (f'- Dual MCP route (`{provider}`: Runway MCP `runwayml` / Higgsfield MCP `higgsfield`). '
-                      f'Keep prompts within ~6,500 chars when Higgsfield MCP may run (hard limit {PROMPT_LIMIT} chars). '
-                      'No file names, paths, gate words or notes. Owner-designated model only (no comparison runs); '
-                      'if submitting to MAGI-2, adapt `@ImageN` to `Image N` in the payload while keeping `@ImageN` in the shelf.')
-    else:
-        limit_note = (f'- No length target; Runway accepts up to {PROMPT_LIMIT} chars. '
-                      'No file names, paths, gate words or notes.')
+    limit_note = (f'- Quality-first dual MCP route (`{provider}`: Runway MCP `runwayml` / Higgsfield MCP `higgsfield`). '
+                  f'Keep prompts within ~6,500 chars when Higgsfield MCP may run (hard limit {PROMPT_LIMIT} chars). '
+                  'No file names, paths, gate words or notes. Owner-designated model only (no comparison runs); '
+                  'if submitting to MAGI-2, adapt `@ImageN` to `Image N` in the payload while keeping `@ImageN` in the shelf.')
     lines = [f'# Shelf brief {block_id} (generated; do not edit)', '',
              f'Provider route: `{provider}` | Model: `{gen["model"]}` | Duration: `{block["duration_sec"]}s`.',
              'Write `prompt.txt` in English. Production will submit it unchanged.', '',

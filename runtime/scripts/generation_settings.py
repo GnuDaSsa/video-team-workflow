@@ -21,24 +21,16 @@ MODEL_MIN_DURATION_SEC = {'Seedance 2.0': 5, 'Seedance 2.5': 4, 'MAGI-2': 4}
 PROVIDER_AUTO_MCP = 'auto_mcp'
 PROVIDER_RUNWAY_MCP = 'runway_mcp'
 PROVIDER_HIGGSFIELD_MCP = 'higgsfield_mcp'
-PROVIDER_HIGGSFIELD_WEB = 'higgsfield_web'
-PROVIDER_RUNWAY_EGO = 'runway_ego'
+RETIRED_UNLIMITED_PROVIDERS = ('higgsfield_web', 'runway_ego')
 MCP_PROVIDERS = (PROVIDER_RUNWAY_MCP, PROVIDER_HIGGSFIELD_MCP)
 MCP_PROVIDER_ROUTES = (PROVIDER_AUTO_MCP, PROVIDER_RUNWAY_MCP, PROVIDER_HIGGSFIELD_MCP)
-GENERATION_PROVIDERS = (
-    PROVIDER_AUTO_MCP,
-    PROVIDER_RUNWAY_MCP,
-    PROVIDER_HIGGSFIELD_MCP,
-    PROVIDER_HIGGSFIELD_WEB,
-    PROVIDER_RUNWAY_EGO,
-)
+GENERATION_PROVIDERS = MCP_PROVIDER_ROUTES
 DEFAULT_GENERATION_PROVIDER = PROVIDER_AUTO_MCP
 SOURCE_PREFIXES = ('user:', 'brief:', 'planner_revision:', 'workflow_default:')
-SHORTER_OVERRIDE_PREFIXES = ('user:', 'brief:')
-DEFAULT_DURATION_SEC = 15
-CHANGE_POLICY = 'default_15_shorter_requires_explicit_user_or_brief'
+DEFAULT_DURATION_SEC = None  # Unlimited 15s packing rule retired 2026-12-05; quality-first scene-optimal duration only.
+CHANGE_POLICY = 'default_15_shorter_requires_explicit_user_or_brief'  # historical read-only compat
 CREDIT_CHANGE_POLICY = 'credits_scene_needed_duration'
-VALID_CHANGE_POLICIES = (CHANGE_POLICY, CREDIT_CHANGE_POLICY)
+VALID_CHANGE_POLICIES = (CREDIT_CHANGE_POLICY, CHANGE_POLICY)
 HIGGSFIELD_MODEL_PREFIX = 'higgsfield:'
 RUNWAY_MODEL_PREFIX = 'runway:'
 
@@ -60,10 +52,11 @@ def model_bounds(model: str | None) -> tuple[int, int] | None:
 
 
 def project_provider(project: Path) -> str:
-    """Return the project's generation provider route.
+    """Return the project's active MCP generation provider route.
 
     Checks locked/draft concept_lock.json first, then manifest.json.
-    Pre-existing legacy projects without `generation_provider` stay on `runway_ego`.
+    Retired Unlimited values (`higgsfield_web`, `runway_ego`) or missing fields in
+    historical projects safely normalize to `auto_mcp` without crashing.
     """
     project = Path(project).expanduser().resolve()
     concept = _json(project / 'preprod' / '00_concept' / 'concept_lock.json')
@@ -74,20 +67,17 @@ def project_provider(project: Path) -> str:
     m_prov = str(manifest.get('generation_provider') or '').strip()
     if m_prov in GENERATION_PROVIDERS:
         return m_prov
-    return PROVIDER_RUNWAY_EGO
+    return DEFAULT_GENERATION_PROVIDER
 
 
 def is_credit_based(project: Path) -> bool:
-    """True when generation spends credits (dual MCP routes auto_mcp/runway_mcp/higgsfield_mcp or Credits tier).
+    """Always True: Unlimited plans are retired (owner 2026-12-05).
 
-    Per AGENTS.md §1.4 (owner 2026-11-28 / 2026-12-01 / 2026-12-05), credit-based generation
-    uses scene-needed duration (>= model min) instead of the 15s Unlimited lock.
+    All image/video generation is credit-based via dual MCP (`auto_mcp`: Runway MCP +
+    Higgsfield MCP) using quality-first scene-optimal durations (>= model min, no 15s rule).
     """
-    project = Path(project).expanduser().resolve()
-    concept = _json(project / 'preprod' / '00_concept' / 'concept_lock.json')
-    if concept.get('generation_tier') == 'Credits':
-        return True
-    return is_mcp_provider(project_provider(project))
+    _ = project
+    return True
 
 
 def _json(path: Path) -> dict:
@@ -146,33 +136,17 @@ def initialize_duration_lock(project: Path) -> dict:
     path = duration_lock_path(project)
     if path.is_file():
         return _json(path)
-    if is_credit_based(project):
-        value = {
-            'schema_version': DURATION_LOCK_VERSION,
-            'status': 'LOCKED',
-            'billing_mode': 'credits',
-            'default_duration_sec': None,
-            'block_overrides': {},
-            'source': 'user:2026-11-28_credit_based_scene_needed_duration',
-            'revision': 1,
-            'revision_history': [],
-            'updated_at': dt.datetime.now().astimezone().isoformat(timespec='seconds'),
-            'change_policy': CREDIT_CHANGE_POLICY,
-            'prompt_complexity_may_change_duration': False,
-        }
-        _write_json_atomic(path, value)
-        return value
     value = {
         'schema_version': DURATION_LOCK_VERSION,
         'status': 'LOCKED',
-        'billing_mode': 'unlimited',
-        'default_duration_sec': DEFAULT_DURATION_SEC,
+        'billing_mode': 'credits',
+        'default_duration_sec': None,
         'block_overrides': {},
-        'source': 'workflow_default:seedance_15s',
+        'source': 'user:2026-12-05_no_unlimited_quality_first_duration',
         'revision': 1,
         'revision_history': [],
         'updated_at': dt.datetime.now().astimezone().isoformat(timespec='seconds'),
-        'change_policy': CHANGE_POLICY,
+        'change_policy': CREDIT_CHANGE_POLICY,
         'prompt_complexity_may_change_duration': False,
     }
     _write_json_atomic(path, value)
@@ -205,14 +179,6 @@ def lock_duration(
             'or planner_revision:<named-revision>')
     normalized_source = source.strip()
     current = initialize_duration_lock(project)
-    credit_mode = is_credit_based(project) or current.get('change_policy') == CREDIT_CHANGE_POLICY
-    if not credit_mode and duration_sec < DEFAULT_DURATION_SEC and not normalized_source.startswith(
-            SHORTER_OVERRIDE_PREFIXES):
-        raise ValueError(
-            'SHORTER_DURATION_EXPLICIT_USER_OR_BRIEF_REQUIRED: 15s is the workflow '
-            'default; 4-14s requires user:<evidence> or brief:<artifact> (or credit-based provider)')
-    if normalized_source.startswith('workflow_default:') and duration_sec != DEFAULT_DURATION_SEC:
-        raise ValueError('WORKFLOW_DEFAULT_DURATION_MUST_BE_15')
     path = duration_lock_path(project)
     overrides = dict(current.get('block_overrides') or {})
     if block_id:
@@ -233,14 +199,14 @@ def lock_duration(
     value = {
         'schema_version': DURATION_LOCK_VERSION,
         'status': 'LOCKED',
-        'billing_mode': 'credits' if credit_mode else 'unlimited',
+        'billing_mode': 'credits',
         'default_duration_sec': default,
         'block_overrides': overrides,
         'source': normalized_source,
         'revision': int(current.get('revision') or 0) + 1,
         'revision_history': history,
         'updated_at': timestamp,
-        'change_policy': CREDIT_CHANGE_POLICY if credit_mode else CHANGE_POLICY,
+        'change_policy': CREDIT_CHANGE_POLICY,
         'prompt_complexity_may_change_duration': False,
     }
     _write_json_atomic(path, value)
@@ -307,16 +273,6 @@ def validate_duration_lock(project: Path) -> tuple[list[str], dict]:
     for block, seconds in overrides.items():
         if not block or not _valid_duration(seconds):
             errors.append(f'duration_lock_invalid_override:{block}={seconds}')
-    shorter_values = (
-        (isinstance(default, int) and default < DEFAULT_DURATION_SEC)
-        or any(isinstance(seconds, int) and seconds < DEFAULT_DURATION_SEC
-               for seconds in overrides.values())
-    )
-    source = str(value.get('source') or '').strip()
-    if not credit_mode and shorter_values and not source.startswith(SHORTER_OVERRIDE_PREFIXES):
-        errors.append('duration_lock_shorter_without_explicit_user_or_brief')
-    if not credit_mode and default is None and not overrides:
-        errors.append('duration_lock_has_no_default_or_overrides')
     if not _valid_source(value.get('source')):
         errors.append('duration_lock_source_invalid')
     if not isinstance(value.get('revision'), int) or value.get('revision') < 1:
@@ -334,7 +290,7 @@ def validate_duration_lock(project: Path) -> tuple[list[str], dict]:
         'path': str(path),
         'sha256': sha,
         'status': value.get('status'),
-        'billing_mode': value.get('billing_mode') or ('credits' if credit_mode else 'unlimited'),
+        'billing_mode': 'credits',
         'change_policy': policy,
         'default_duration_sec': default,
         'block_overrides': overrides,
@@ -350,7 +306,7 @@ def expected_duration(project: Path, block_id: str) -> tuple[list[str], dict]:
         return errors, snapshot
     overrides = snapshot.get('block_overrides') or {}
     duration = overrides.get(block_id, snapshot.get('default_duration_sec'))
-    if duration is None and snapshot.get('change_policy') == CREDIT_CHANGE_POLICY:
+    if duration is None:
         snapshot = {**snapshot, 'block_id': block_id, 'expected_duration_sec': None}
         return errors, snapshot
     if not _valid_duration(duration):

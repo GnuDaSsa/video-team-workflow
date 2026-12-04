@@ -26,9 +26,8 @@ here instead of restating them.
 ## Duration lock
 
 Use the workflow-owned, attested project/block duration exactly.
-- On credit-based generation (**dual MCP `auto_mcp` default** [Runway MCP + Higgsfield MCP] and pinned `runway_mcp` / `higgsfield_mcp`, owner 2026-11-28 / 2026-12-01 / 2026-12-05): there is **no 15-second lock floor**; each block uses the sum of needed shot durations (`>= model min`, 4 s for Seedance 2.5 / MAGI-2 / `runway:*` / `higgsfield:*`, 5 s for Seedance 2.0), synced into `generation_duration_lock.json` on storyboard lock. Targeted clip repairs regenerate only the defective shot at its short length.
-- On Unlimited (`runway_ego` / `higgsfield_web`): the runtime default is **15 seconds**; 5–14 seconds needs an explicit user/brief override recorded in the lock.
-Never shorten duration from prompt complexity, a planned final trim, the current UI, or a board's existing value. Complexity is sized inside the lock: a single sustained shot with edit handles is valid; 2+ planned shots only when causally related. Prompt line 1 and `duration_sec` name the same value.
+- **Unlimited plans and the 15-second packing floor are retired (owner 2026-12-05).** Focus 100% on shot quality: every block under dual MCP (`auto_mcp` / `runway_mcp` / `higgsfield_mcp`) uses the exact optimal duration the scene needs (`>= model min`: 4–30 s for Seedance 2.5 / MAGI-2 / `runway:*` / `higgsfield:*`, 5–15 s for Seedance 2.0), synced into `generation_duration_lock.json` on storyboard lock. Targeted clip repairs regenerate only the defective shot at its short length.
+Never shorten duration from a guessed UI value; choose duration deliberately for visual quality at storyboard lock. A single sustained shot is valid; 2+ planned shots only when causally related. Prompt line 1 and `duration_sec` name the same value.
 
 ## Audio
 

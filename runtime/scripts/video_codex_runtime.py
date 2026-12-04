@@ -500,7 +500,7 @@ def set_mode(args) -> None:
 
 
 def set_provider_cmd(args) -> None:
-    """Explicitly switch a project's generation provider route (auto_mcp|runway_mcp|higgsfield_mcp|higgsfield_web|runway_ego)."""
+    """Switch a project's MCP generation provider route (auto_mcp|runway_mcp|higgsfield_mcp)."""
     project = Path(args.project).expanduser().resolve()
     provider = args.provider
     if provider not in generation_settings.GENERATION_PROVIDERS:
@@ -515,17 +515,12 @@ def set_provider_cmd(args) -> None:
     state['generation_provider'] = provider
     write_json(manifest_path, manifest)
     write_json(state_path, state)
-    # Keep duration lock change_policy aligned with billing mode without wiping existing overrides.
+    # Keep duration lock aligned with quality-first credit-based policy without wiping overrides.
     lock_path = generation_settings.duration_lock_path(project)
     if lock_path.is_file():
         lock = json.loads(read(lock_path) or '{}')
-        credit_mode = generation_settings.is_credit_based(project)
-        lock['billing_mode'] = 'credits' if credit_mode else 'unlimited'
-        lock['change_policy'] = (generation_settings.CREDIT_CHANGE_POLICY if credit_mode
-                                 else generation_settings.CHANGE_POLICY)
-        if not credit_mode and lock.get('default_duration_sec') is None and not (lock.get('block_overrides') or {}):
-            lock['default_duration_sec'] = generation_settings.DEFAULT_DURATION_SEC
-            lock['source'] = 'workflow_default:seedance_15s'
+        lock['billing_mode'] = 'credits'
+        lock['change_policy'] = generation_settings.CREDIT_CHANGE_POLICY
         lock['updated_at'] = dt.datetime.now().astimezone().isoformat(timespec='seconds')
         write_json(lock_path, lock)
     append_jsonl(project / 'queues' / 'planning_queue.jsonl', {
@@ -538,7 +533,7 @@ def set_provider_cmd(args) -> None:
         'project': str(project),
         'from': previous,
         'to': provider,
-        'billing_mode': 'credits' if generation_settings.is_credit_based(project) else 'unlimited',
+        'billing_mode': 'credits',
     }, ensure_ascii=False, indent=2))
 
 
@@ -867,49 +862,22 @@ def _seedance_phase_contract(project: Path, phase: str, route: dict) -> str:
 - Return the local handoff to the original session executor. Do not spawn a production owner.
 """
     provider = generation_settings.project_provider(project)
-    if generation_settings.is_mcp_provider(provider):
-        routing = mcp_credit_cycles.select_mcp_provider(
-            project=project, runtime_root=PROJECT_ROOT, preferred_provider=provider)
-        selected = routing.get('selected_provider') or provider
-        fallback = routing.get('fallback_provider') or 'none'
-        return f"""
+    routing = mcp_credit_cycles.select_mcp_provider(
+        project=project, runtime_root=PROJECT_ROOT, preferred_provider=provider)
+    selected = routing.get('selected_provider') or provider
+    fallback = routing.get('fallback_provider') or 'none'
+    return f"""
 # MODEL/PHASE CONTRACT — Video production (Dual MCP: {provider})
 
 - This foreground owner is `{route['model'] or 'inherit_session'}` with `{route['reasoning_effort'] or 'session-selected'}` reasoning.
 - Provider route is `{provider}` (active MCP: `{selected}`, fallback MCP: `{fallback}`; summary: {routing.get('summary')}).
-- Runway MCP (`runwayml`, `https://mcp.runwayml.com/mcp`) and Higgsfield MCP (`higgsfield`, `https://mcp.higgsfield.ai/mcp`) are both credit-based.
-- Use only current `ATTESTED` / released shelf prompts (`preprod shelf-verify`). Never edit or shorten a released prompt.
+- Runway MCP (`runwayml`, `https://mcp.runwayml.com/mcp`) and Higgsfield MCP (`higgsfield`, `https://mcp.higgsfield.ai/mcp`) are both credit-based; Unlimited browser paths are retired.
+- Focus 100% on shot quality: use only current `ATTESTED` / released shelf prompts (`preprod shelf-verify`), and never edit or shorten a released prompt.
 - Use ONLY the owner-designated model; never run unrequested comparison generations across providers or models.
-- Credit-based duration (AGENTS.md §1.4): generate only the locked scene-needed duration (>= model min, 4s for Seedance 2.5 / MAGI-2 / `runway:*` / `higgsfield:*`).
+- Quality-first duration (AGENTS.md §1.4): generate only the scene-optimal locked duration (>= model min, 4s for Seedance 2.5 / MAGI-2 / `runway:*` / `higgsfield:*`, 5s for Seedance 2.0; never pack into 15s).
 - If the active MCP runs out of credits on `auto_mcp`, record exhaustion via `mcp-cycles set` and switch to the fallback MCP; if both are exhausted (`MCP_CREDITS_EXHAUSTED`), stop cleanly without unapproved models or paid checkout.
 - Download completed videos, verify via `ffprobe`, ingest via `media_registry.py --provider <runway_mcp|higgsfield_mcp>:<model>`, and run `video-codex-runtime record-mcp-output --provider <runway_mcp|higgsfield_mcp> ...`.
-- Do NOT open Runway browser, Aside, Chrome, Safari, or ego lite for MCP generation.
-"""
-    if provider == generation_settings.PROVIDER_HIGGSFIELD_WEB:
-        return f"""
-# MODEL/PHASE CONTRACT — Video production (Higgsfield Web Unlimited via ego lite)
-
-- This foreground owner is `{route['model'] or 'inherit_session'}` with `{route['reasoning_effort'] or 'session-selected'}` reasoning.
-- Provider route is `higgsfield_web` (`https://higgsfield.ai` web Unlimited in this lane's own ego lite space via `{lane_sessions.BROWSER_BRIDGE}`).
-- Use only current `ATTESTED` / released shelf prompts (`preprod shelf-verify`). Never edit a released prompt.
-- Confirm free/Unlimited mode and owner-designated model before `ego_bridge.py submit-once`. Never use Aside, Chrome, Safari, Computer Use, or Runway helpers.
-"""
-    return f"""
-# MODEL/PHASE CONTRACT — Seedance production only (Runway legacy/recovery)
-
-- This foreground owner is `{route['model'] or 'inherit_session'}` with `{route['reasoning_effort'] or 'session-selected'}` reasoning.
-- Use only current `ATTESTED` prompt packages. Do not rewrite, improve, or silently replace a
-  prompt; return to the same owner's prompting step when a creative revision is required.
-- ego lite is the sole Runway owner. Bind this lane's own ego space page to the exact Runway
-  session with `python3 {lane_sessions.BROWSER_BRIDGE} bind --project {project} --lane seedance
-  --session-url <exact URL> [--open]` (space `vt-<project dir>-seedance`; every call re-checks space,
-  page label and sessionId). Never use Aside, Chrome, Safari, in-app browser, connector, or API, and
-  never touch the user's own ego space.{_new_tab_recovery_exception(project)}
-- No Computer Use, osascript or native file chooser: uploads are `ego_bridge.py upload` (background
-  setInputFiles), Generate is `runway_ui_helper.py generate-once`. One owner on the bound page:
-  no second browser loop or nested browser agent.
-- Follow the canonical Seedance production skill for recovery, exactly-once Generate, queue
-  continuation, download, ffprobe, registry ingest, and evidence.
+- Do NOT open Runway browser, Higgsfield web, Aside, Chrome, Safari, or ego lite for image/video generation.
 """
 
 
@@ -1058,17 +1026,16 @@ def dispatch_lock():
 
 def owner_resource(lane: str, phase: str | None, route_key: str | None = None,
                    provider: str | None = None) -> str:
-    """'browser' lanes drive ego lite (Suno/Flow/Higgsfield Web/Runway legacy); 'local' lanes run
-    locally or via MCP (auto_mcp/runway_mcp/higgsfield_mcp) without occupying an ego lite browser slot.
-    Unknown counts as browser: a misread owner must never let a second browser lane start."""
+    """'browser' lanes drive ego lite ONLY for pure non-MCP tools (Suno `music`, Google `flow`);
+    'local' lanes run locally or via dual MCP (auto_mcp/runway_mcp/higgsfield_mcp) without occupying
+    an ego lite browser slot. Unknown counts as browser (fail-closed)."""
+    _ = provider
     key = route_key
     if not key:
         try:
             key = model_routing.route_key(lane, None if phase in (None, 'lane') else phase)
         except ValueError:
             return 'browser'
-    if generation_settings.is_mcp_provider(provider) and key in lane_sessions.RUNWAY_ROUTES:
-        return 'local'
     return 'browser' if key in lane_sessions.GUI_ROUTES else 'local'
 
 
@@ -1168,37 +1135,18 @@ def _dispatch(args) -> None:
         refill = []
         if lane == 'seedance' and phase == 'production' and preprod.is_preprod_project(project):
             released = preprod.released_blocks(project)
-            if generation_settings.is_mcp_provider(provider) or provider == generation_settings.PROVIDER_HIGGSFIELD_WEB:
-                req = getattr(args, 'blocks', None)
-                if req:
-                    unknown = [b for b in req if b not in released]
-                    if unknown:
-                        raise SystemExit(f'BLOCKS_NOT_RELEASED: {unknown}')
-                    batch = list(req)
-                else:
-                    done = lane_sessions.produced_blocks(project)
-                    batch = [b for b in released if b not in done]
-                if not batch:
-                    raise SystemExit('SEEDANCE_NOTHING_LEFT: every released block is generated and downloaded; '
-                                     'dispatch seedance_qc')
+            req = getattr(args, 'blocks', None)
+            if req:
+                unknown = [b for b in req if b not in released]
+                if unknown:
+                    raise SystemExit(f'BLOCKS_NOT_RELEASED: {unknown}')
+                batch = list(req)
             else:
-                slots = getattr(args, 'slots', None) or lane_sessions.provider_slots(
-                    project, preprod.generation(project)['model'])
-                busy_elsewhere = lane_sessions.account_busy_elsewhere(project, project_dirs())
-                batch, remaining = lane_sessions.production_batch(
-                    project, released, getattr(args, 'blocks', None), slots=slots,
-                    busy_elsewhere=len(busy_elsewhere))
-                if not batch:
-                    harvest = lane_sessions.undownloaded_jobs(project)
-                    if not harvest and remaining and busy_elsewhere:
-                        raise SystemExit('ACCOUNT_SLOTS_BUSY: the shared Runway account slots are held by other '
-                                         'projects: ' + ', '.join(busy_elsewhere))
-                    if not harvest:
-                        raise SystemExit('SEEDANCE_NOTHING_LEFT: every released block is generated and downloaded; '
-                                         'dispatch seedance_qc')
-                    # the harvest frees slots: submit the next blocks in the same session
-                    refill = remaining[:min(slots, len(harvest))]
-                    remaining = remaining[len(refill):]
+                done = lane_sessions.produced_blocks(project)
+                batch = [b for b in released if b not in done]
+            if not batch:
+                raise SystemExit('SEEDANCE_NOTHING_LEFT: every released block is generated and downloaded; '
+                                 'dispatch seedance_qc')
         elif lane == 'seedance' and phase == 'production':
             attested = _attested_seedance_packs(project)
             recovery = json.loads(read(lane_dir / 'recovery_state.json') or '{}')
@@ -1211,21 +1159,13 @@ def _dispatch(args) -> None:
         previous = lane_dir / lane_sessions.RESULT_NAME
         if previous.exists():
             previous.replace(lane_dir / (lane_sessions.RESULT_NAME + '.prev'))
-        if batch and generation_settings.is_mcp_provider(provider):
+        if batch:
             routing = mcp_credit_cycles.select_mcp_provider(
                 project=project, runtime_root=PROJECT_ROOT, preferred_provider=provider)
             if not routing.get('ok'):
                 raise SystemExit(f"{routing.get('reason_code')}: {routing.get('summary')}")
             prompt_text = lane_sessions.mcp_production_prompt(
                 project, batch, remaining, route, provider=provider, routing=routing)
-        elif batch and provider == generation_settings.PROVIDER_HIGGSFIELD_WEB:
-            prompt_text = lane_sessions.higgsfield_web_production_prompt(project, batch, remaining, route)
-        elif batch:
-            prompt_text = lane_sessions.production_prompt(project, batch, remaining, route)
-        elif refill:
-            prompt_text = lane_sessions.harvest_then_produce_prompt(project, harvest, refill, remaining, route)
-        elif harvest:
-            prompt_text = lane_sessions.harvest_prompt(project, harvest, route)
         else:
             prompt_text = make_prompt(project, lane, phase)
         prompt_path.write_text(prompt_text, encoding='utf-8')
@@ -1335,136 +1275,15 @@ def _job_clicked(project: Path, block: str) -> dt.datetime | None:
 
 
 def produce(args) -> None:
-    """Foreground Seedance production loop (replaces per-project drive_seedance.sh).
-
-    Keeps the Runway slot busy the way the director's driver did — submit the moment a slot is
-    free, harvest and refill in one session — without spending sessions while a slot is busy:
-    no session starts before a running job can plausibly be done, then one bounded check every
-    `recheck` minutes. Stops for good on any provider warning (machine-wide hold), NEEDS_USER,
-    two unexplained failures, or the session cap. Run it in the background and read its exit.
-    """
+    """Retired Unlimited browser production loop (owner 2026-12-05: Unlimited removed; dual MCP only)."""
     project = Path(args.project).expanduser().resolve()
-    if not preprod.is_preprod_project(project):
-        raise SystemExit('PRODUCE_NEEDS_PREPROD_PROJECT: legacy projects use dispatch directly')
     provider = generation_settings.project_provider(project)
-    if generation_settings.is_mcp_provider(provider):
-        raise SystemExit(
-            f'PRODUCE_RUNWAY_ONLY: project uses generation_provider={provider} (credit-based MCP, not Runway Unlimited browser). '
-            'Run `mcp-cycles select --project <p>` and `preprod shelf-verify`, generate released blocks via the selected MCP '
-            '(Runway MCP `runwayml` or Higgsfield MCP `higgsfield`) with the owner-designated model, '
-            'ingest via `media_registry.py`, and record via `video-codex-runtime record-mcp-output --provider <runway_mcp|higgsfield_mcp>`.')
-    if provider == generation_settings.PROVIDER_HIGGSFIELD_WEB:
-        raise SystemExit(
-            'PRODUCE_RUNWAY_ONLY: project uses generation_provider=higgsfield_web. '
-            'Dispatch `video-codex-runtime dispatch --project <p> --lanes seedance --phase production` for ego lite higgsfield.ai.')
-    model = preprod.generation(project)['model']
-    slots = lane_sessions.provider_slots(project, model, args.credits)
-    first = args.first_check_min or (6 if args.credits else 65 if model.startswith('Seedance 2.5') else 70)
-    recheck = args.recheck_min or (5 if args.credits else 20)
-    lane_dir = project / 'lanes' / 'seedance'
-    lane_dir.mkdir(parents=True, exist_ok=True)
-    log = lane_dir / 'produce.log'
-
-    def say(event: str, **kw) -> None:
-        row = {'ts': _now().isoformat(timespec='seconds'), 'event': event, **kw}
-        with log.open('a', encoding='utf-8') as f:
-            f.write(json.dumps(row, ensure_ascii=False) + '\n')
-        print(json.dumps(row, ensure_ascii=False), flush=True)
-
-    def finish(event: str, **kw) -> None:
-        say(event, **kw)
-        append_jsonl(project / 'queues' / 'retry_router_queue.jsonl',
-                     {'ts': _now().isoformat(), 'event': 'produce_exit', 'reason': event, **kw})
-        raise SystemExit(PRODUCE_EXIT[event])
-
-    say('produce_start', model=model, slots=slots, credits=args.credits, first_check_min=first, recheck_min=recheck)
-    sessions, fails, not_before = 0, 0, _now()
-    alive = lane_alive(project, 'seedance')
-    while True:
-        if lane_sessions.hold_active():
-            finish('PROVIDER_HOLD', hold=lane_sessions.hold_active())
-        now = _now()
-        if now < not_before:
-            _sleep(min(60.0, (not_before - now).total_seconds()))
-            continue
-        released = preprod.released_blocks(project)
-        produced = lane_sessions.produced_blocks(project)
-        need = [b for b in released if b not in produced]
-        waiting = lane_sessions.undownloaded_jobs(project)
-        if not need and not waiting:
-            unreleased = [r['block_id'] for r in preprod.shelf_rows(project) if r['state'] != 'RELEASED']
-            finish('NOT_RELEASED' if unreleased else 'ALL_DOWNLOADED', unreleased=unreleased)
-        if not (need and slots - len(waiting) > 0):
-            clicked = [c for c in (_job_clicked(project, b) for b in waiting) if c]
-            due = min(clicked) + dt.timedelta(minutes=first) if clicked else now
-            if now < due:
-                say('slot_busy_sleep', waiting=waiting, until=due.isoformat(timespec='minutes'))
-                not_before = due
-                continue
-        if sessions >= args.max_sessions:
-            finish('MAX_SESSIONS', sessions=sessions)
-        cmd = [sys.executable, str(Path(__file__).resolve()), 'dispatch', '--project', str(project),
-               '--lanes', 'seedance', '--phase', 'production', '--slots', str(slots)]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-        text = (proc.stdout or '') + (proc.stderr or '')
-        if proc.returncode != 0:
-            if 'SEQUENTIAL_OWNER_EXISTS' in text:
-                say('browser_owner_busy_wait', seconds=args.owner_wait_sec)
-                not_before = _now() + dt.timedelta(seconds=args.owner_wait_sec)
-                continue
-            if 'ACCOUNT_SLOTS_BUSY' in text:  # another project's job holds the shared account slot
-                say('account_slot_busy_wait', minutes=recheck, tail=text.strip()[-200:])
-                not_before = _now() + dt.timedelta(minutes=recheck)
-                continue
-            if 'PROVIDER_HOLD' in text:
-                finish('PROVIDER_HOLD', hold=lane_sessions.hold_active())
-            finish('DISPATCH_REFUSED', tail=text.strip()[-600:])
-        try:
-            launched = json.loads(proc.stdout or '{}').get('launched') or []
-        except json.JSONDecodeError:
-            launched = []
-        if not launched:  # a gate skipped it: never read the previous session's result as this one's
-            finish('DISPATCH_REFUSED', tail=text.strip()[-600:])
-        sessions += 1
-        say('session', n=sessions, need=need, waiting=waiting, blocks=launched[0].get('blocks'),
-            harvest=launched[0].get('harvest'))
-        deadline = time.monotonic() + args.session_timeout_min * 60
-        while True:
-            res = lane_sessions.wait(project, 'seedance', alive, timeout_min=5)
-            if not res.get('running') or time.monotonic() > deadline:
-                break
-        if res.get('running'):
-            finish('SESSION_TIMEOUT', pid=res.get('pid'), minutes=args.session_timeout_min)
-        result = res.get('result') or {}
-        status, code = result.get('status'), lane_sessions.normalize_reason_code(result.get('reason_code'))
-        summary = str(result.get('summary') or res.get('last_message_tail') or '')
-        # "경고 없음" / "no warning" must not trip the hold
-        scan = re.sub(r'(no|without)\s+(warning|captcha)|(경고|warning|captcha)[^.\n]{0,8}?(없|안 ?보|미표시|not|none)',
-                      '', summary, flags=re.I)
-        say('result', status=status, reason_code=code, summary=summary[:300])
-        # The machine hold rests on structured evidence only (helper hold file or reason_code);
-        # summary prose like "경고 없음" or "prompt_lint 경고 2건" must not stop every lane.
-        if code == 'ACCOUNT_WARNING' or lane_sessions.hold_active():
-            lane_sessions.write_hold('ACCOUNT_WARNING', project, summary)
-            finish('PROVIDER_HOLD', hold=lane_sessions.hold_active())
-        if not code and WARNING_RE.search(scan):
-            finish('UNCLEAR_WARNING', summary=summary[:300],
-                   question='세션 요약에 경고로 읽히는 문구가 있습니다. Runway 화면에 경고가 있는지 확인해 주세요.')
-        if status == 'NEEDS_USER':
-            finish('NEEDS_USER', question=result.get('question_for_user'))
-        if status in (None, 'NO_RESULT'):
-            # the session may have clicked Generate before dying without recording it: resubmitting
-            # could generate the block twice, so the director checks the board first
-            finish('SESSION_LOST', blocks=launched[0].get('blocks'), tail=summary[-300:])
-        if status == 'DONE' or code in {'SUBMITTED', 'HARVESTED'}:
-            fails, not_before = 0, _now()
-        elif code in {'SLOT_BUSY', 'IN_QUEUE'} or (not code and BUSY_RE.search(summary)):
-            fails, not_before = 0, _now() + dt.timedelta(minutes=recheck)
-        else:
-            fails += 1
-            if fails >= 2:
-                finish('TWO_FAILS_STOP', status=status, reason_code=code, summary=summary[:300])
-            not_before = _now() + dt.timedelta(seconds=60)
+    raise SystemExit(
+        f'PRODUCE_UNLIMITED_RETIRED: Runway Unlimited browser `produce` loop is retired (project provider={provider}). '
+        'All image/video generation uses quality-first dual MCP (`auto_mcp`: Runway MCP `runwayml` + Higgsfield MCP `higgsfield`). '
+        'Run `video-codex-runtime mcp-cycles select --project <p>`, verify each shelf with `preprod shelf-verify`, '
+        'generate via the selected MCP with the owner-designated model, ingest via `media_registry.py`, '
+        'and record via `video-codex-runtime record-mcp-output --provider <runway_mcp|higgsfield_mcp>`.')
 
 
 def session_policy_cmd(args) -> None:
@@ -1549,12 +1368,11 @@ def workflow(args) -> None:
         'workflow': 'Sequential Codex-only video team',
         'default_generation_provider': generation_settings.DEFAULT_GENERATION_PROVIDER,
         'generation_providers': {
-            generation_settings.PROVIDER_AUTO_MCP: 'default: dual MCP reset-cycle priority router (Runway MCP + Higgsfield MCP, soonest reset first with automatic credit-exhaustion fallback, credit-based duration >= model min, owner-designated model only)',
+            generation_settings.PROVIDER_AUTO_MCP: 'default: quality-first dual MCP reset-cycle priority router (Runway MCP + Higgsfield MCP, soonest reset first with automatic credit-exhaustion fallback, scene-optimal duration >= model min, owner-designated model only)',
             generation_settings.PROVIDER_RUNWAY_MCP: 'opt-in pinned: official Runway MCP (runwayml, https://mcp.runwayml.com/mcp, credits)',
-            generation_settings.PROVIDER_HIGGSFIELD_MCP: 'opt-in pinned / v5.2 compat: official Higgsfield MCP (higgsfield, https://mcp.higgsfield.ai/mcp, credits)',
-            generation_settings.PROVIDER_HIGGSFIELD_WEB: 'opt-in: higgsfield.ai web Unlimited via ego lite',
-            generation_settings.PROVIDER_RUNWAY_EGO: 'legacy/recovery opt-in: Runway Seedream/Seedance via ego lite + produce loop',
+            generation_settings.PROVIDER_HIGGSFIELD_MCP: 'opt-in pinned: official Higgsfield MCP (higgsfield, https://mcp.higgsfield.ai/mcp, credits)',
         },
+        'browser_lanes_non_mcp_only': ['music (Suno generate-only)', 'flow (Google Flow opt-in)'],
         'generation_modes': {
             STANDARD_I2V_MODE: 'per-cut source frames followed by I2V',
             NO_I2V_MODE: 'minimum reusable references; no per-cut frames; prompt-heavy native video',
@@ -1882,7 +1700,7 @@ def next_cmd(args) -> None:
                 'automatic_model_switch': False,
                 'commands': verify_cmds,
                 'dispatch_note': (
-                    f"MCP route = {provider} -> selected {selected} ({meta.get('mcp_server')}, credits, no 15s Runway Unlimited lock, no Runway produce loop{fb_hint}). "
+                    f"MCP route = {provider} -> selected {selected} ({meta.get('mcp_server')}, credits, quality-first scene-optimal duration{fb_hint}). "
                     f"{mcp_routing.get('summary')} "
                     'Verify each released block with shelf-verify, generate ONLY with the owner-designated model '
                     '(no comparison runs), ingest into media/06_videos_candidates_영상후보/ with media_registry.py, '
@@ -1896,11 +1714,7 @@ def next_cmd(args) -> None:
                 'new_owner': bool(lanes),
                 'new_approval_for_role_change': False,
                 'automatic_model_switch': False,
-                'commands': [(f"video-codex-runtime produce --project {project}  # run in background; read the exit"
-                              if row['lane'] == 'seedance' and row['phase'] == 'production'
-                              and preprod.is_preprod_project(project)
-                              and provider == generation_settings.PROVIDER_RUNWAY_EGO else
-                              f"video-codex-runtime dispatch --project {project} --lanes {row['lane']}"
+                'commands': [(f"video-codex-runtime dispatch --project {project} --lanes {row['lane']}"
                               + (f" --phase {row['phase']}" if row['phase'] != 'lane' else '')
                               + f" && video-codex-runtime wait --project {project} --lane {row['lane']}")
                              for row in lanes[:1]],
@@ -1990,14 +1804,14 @@ def main() -> None:
     p.add_argument('--mode', choices=GENERATION_MODES, default=NO_I2V_MODE)
     p.add_argument('--provider', choices=generation_settings.GENERATION_PROVIDERS,
                    default=generation_settings.DEFAULT_GENERATION_PROVIDER,
-                   help='generation provider route: auto_mcp (default: Runway+Higgsfield MCP reset-cycle priority), runway_mcp, higgsfield_mcp, higgsfield_web (ego lite Unlimited), or runway_ego (legacy/recovery)')
+                   help='generation provider route: auto_mcp (default: Runway+Higgsfield MCP reset-cycle priority), runway_mcp, or higgsfield_mcp')
     p.add_argument('--no-preprod', dest='preprod', action='store_false',
                    help='legacy rail without the fixed preprod/ stages (new projects use preprod by default)')
     p.add_argument('--author', choices=('claude', 'codex'), default='',
                    help='authoring mode chosen by the user; omit to ask at P0')
     p.set_defaults(func=init_project, preprod=True)
 
-    p = sub.add_parser('set-provider', help='switch a project between auto_mcp (default), runway_mcp, higgsfield_mcp, higgsfield_web, and runway_ego')
+    p = sub.add_parser('set-provider', help='switch a project between auto_mcp (default), runway_mcp, and higgsfield_mcp')
     p.add_argument('--project', required=True)
     p.add_argument('--provider', choices=generation_settings.GENERATION_PROVIDERS, required=True)
     p.set_defaults(func=set_provider_cmd)

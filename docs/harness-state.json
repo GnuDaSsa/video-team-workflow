@@ -1,14 +1,14 @@
 {
-  "currentGoal": "Upgrade video-team generation workflow to dual MCP reset-cycle priority routing (auto_mcp: Runway MCP + Higgsfield MCP, soonest reset first with automatic credit-exhaustion fallback) while preserving auxiliary ego lite routes",
+  "currentGoal": "Retire all Unlimited logic (15s packing, higgsfield_web, runway_ego, produce loop) and standardize video-team image/video generation on 100% quality-first dual MCP reset-cycle priority routing (auto_mcp: Runway MCP + Higgsfield MCP), restricting Ego Lite to non-MCP Suno/Flow only",
   "status": "complete",
   "currentContract": "docs/contracts/2026-12-05-dual-mcp-cycle-priority-route.md",
   "blockers": [],
-  "nextStep": "Owner provides monthly reset days for runway_mcp and higgsfield_mcp to record via `video-codex-runtime mcp-cycles set`, and approves pushing the local commit when ready.",
-  "lastUpdated": "2026-12-05T01:02:00+09:00",
+  "nextStep": "Owner provides monthly reset days for runway_mcp and higgsfield_mcp to record via `video-codex-runtime mcp-cycles set`, and approves pushing the local commits when ready.",
+  "lastUpdated": "2026-12-05T01:18:00+09:00",
   "verification": {
     "lastResult": "PASS",
-    "lastCommand": "py_compile (workflow + live); unittest discover runtime/tests (363 OK, incl. 13 new dual MCP cycle routing tests); git diff --check; hash-verified live sync to video-team-runtime, Codex skills, GLOBAL_AGENTS, 4 bot SOUL.md files, and orca-video-bots/README.md + live CLI smoke test",
-    "notes": "No live paid Runway/Higgsfield MCP generation, no remote git push. Pre-existing unrelated dirty/untracked files in video-team-workflow left unstaged."
+    "lastCommand": "py_compile (workflow + live); unittest discover runtime/tests (356 OK after retiring Unlimited/15s/produce tests and adding 13 dual MCP tests); git diff --check; hash-verified live sync to video-team-runtime, Codex skills, GLOBAL_AGENTS, 4 bot SOUL.md files, and orca-video-bots/README.md + live CLI smoke test",
+    "notes": "Unlimited logic completely removed from active code, CLI, docs, skills, templates, and bots (minimal non-crashing read normalization preserved for historical manifests). No live paid MCP generation, no remote git push."
   },
   "recentCloseouts": [
     {

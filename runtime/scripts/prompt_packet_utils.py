@@ -200,7 +200,7 @@ def validate_model_duration(pack: dict) -> list[str]:
 
 
 def validate_shot_grammar(pack: dict, binding_entries: list[tuple[str, str]]) -> list[str]:
-    """Validate single-source yield design (2.0 Unlimited: 15s/2-4 shots; 2.5/MAGI-2/Higgsfield: 4-30s/2-8 shots)."""
+    """Validate single/multi-shot grammar (quality-first credit-based bounds: 2.0 5-15s/2-4 shots; 2.5/MAGI-2/MCP 4-30s/2-8 shots)."""
     errors: list[str] = []
     grammar = pack.get('shot_grammar')
     if not grammar:
@@ -218,17 +218,14 @@ def validate_shot_grammar(pack: dict, binding_entries: list[tuple[str, str]]) ->
     is_flex = (model in ('Seedance 2.5', 'MAGI-2')
                or model.startswith(generation_settings.HIGGSFIELD_MODEL_PREFIX)
                or model.startswith(generation_settings.RUNWAY_MODEL_PREFIX))
-    is_credit_20 = (model == 'Seedance 2.0'
-                    and generation_settings.is_mcp_provider(pack.get('generation_provider')))
     if is_flex:
-        # 2.5 / MAGI-2 / Higgsfield / Runway MCP models: 4-30s takes, up to 8 labelled shots per source.
+        # 2.5 / MAGI-2 / Higgsfield / Runway MCP models: 4-30s scene-optimal takes, up to 8 labelled shots.
         if not isinstance(duration, int) or not 4 <= duration <= 30:
             errors.append(f'multi_shot_25_duration_out_of_range:{duration}')
-    elif is_credit_20:
+    else:
+        # Seedance 2.0: 5-15s scene-optimal takes (no forced 15s Unlimited packing).
         if not isinstance(duration, int) or not 5 <= duration <= 15:
-            errors.append(f'multi_shot_20_credit_duration_out_of_range:{duration}')
-    elif duration != 15:
-        errors.append(f'multi_shot_source_requires_15s:{duration}')
+            errors.append(f'multi_shot_20_duration_out_of_range:{duration}')
     count = pack.get('planned_scene_count')
     explicit_six = (pack.get('provider_model') in ('Seedance 2.0', 'Seedance 2.5')
                     and pack.get('user_requested_scene_count') == 6

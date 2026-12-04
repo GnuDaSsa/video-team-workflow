@@ -5,7 +5,7 @@ description: Seedance 2.0/default workflow dispatcher for one owning lane. Use f
 
 # Seedance workflow dispatcher
 
-> **Default generation route (`auto_mcp` dual MCP, owner 2026-12-05):** Runtime `AGENTS.md` sets **dual credit-based MCP (`auto_mcp`: Runway MCP `runwayml` + Higgsfield MCP `higgsfield`)** routed by soonest reset cycle (`mcp-cycles select`) with automatic fallback on credit exhaustion (credit-based duration >= model min, owner-designated model only, `media_registry.py` ingest + `record-mcp-output --provider <runway_mcp|higgsfield_mcp>`). The Runway ego lite UI / `runway_ui_helper.py` sections below apply **only** when `generation_provider=runway_ego` (legacy/recovery explicit choice).
+> **Single generation standard (`auto_mcp` dual MCP · Unlimited retired, owner 2026-12-05):** Runtime `AGENTS.md` sets **quality-first dual credit-based MCP (`auto_mcp`: Runway MCP `runwayml` + Higgsfield MCP `higgsfield`)** routed by soonest reset cycle (`mcp-cycles select`) with automatic fallback on credit exhaustion (scene-optimal duration >= model min, no 15s packing, owner-designated model only, `media_registry.py` ingest + `record-mcp-output --provider <runway_mcp|higgsfield_mcp>`). Unlimited web browser routes are retired; use this skill for Seedance 2.0 prompt specification only.
 
 Explicit `Seedance 2.5` / `씨댄스 2.5` → stop and load
 `../seedance25-prompt-en/SKILL.md`. Explicit 2.0 or generic Seedance → continue

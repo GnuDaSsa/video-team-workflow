@@ -326,14 +326,17 @@ class PreprodPipelineTests(unittest.TestCase):
         self.assertIn(nxt['selected_provider'], ('runway_mcp', 'higgsfield_mcp'))
         self.assertIsNotNone(nxt['fallback_provider'])
         self.assertIn('preprod shelf-verify --project', nxt['commands'][0])
-        # Switching explicitly to runway_ego restores the Runway produce loop.
-        with contextlib.redirect_stdout(io.StringIO()):
+        # Retired Unlimited browser provider (`runway_ego`) is refused cleanly; pinned MCP routes work.
+        with self.assertRaisesRegex(SystemExit, 'unknown generation provider runway_ego'):
             video_codex_runtime.set_provider_cmd(SimpleNamespace(project=str(self.project), provider='runway_ego'))
+        with contextlib.redirect_stdout(io.StringIO()):
+            video_codex_runtime.set_provider_cmd(SimpleNamespace(project=str(self.project), provider='runway_mcp'))
         preprod.write_shelf_brief(self.project, 'B01')
         preprod.lock_shelf(self.project, 'B01')
-        preprod.release_shelf(self.project, ['B01'], '런웨이 복구 릴리스')
+        preprod.release_shelf(self.project, ['B01'], '런웨이 MCP 릴리스')
         nxt_rw = self._next()
-        self.assertIn('video-codex-runtime produce --project', nxt_rw['commands'][0])  # P5: legacy Runway produce loop
+        self.assertEqual(nxt_rw['action'], 'RUNWAY_MCP_VIDEO_PRODUCTION')
+        self.assertEqual(nxt_rw['selected_provider'], 'runway_mcp')
 
     def test_upload_bundle_from_shelf_pack_is_ordered_ascii_clones(self) -> None:
         self.lock_all()

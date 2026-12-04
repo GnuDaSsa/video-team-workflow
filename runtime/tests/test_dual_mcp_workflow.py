@@ -447,16 +447,26 @@ class DualMcpCycleRouterTests(unittest.TestCase):
         self.assertEqual(nxt_qc['next_lanes'], ['seedance_qc'])
         self.assertEqual(nxt_qc['default_execution']['action'], 'DISPATCH_LANE_SESSION')
 
-    def test_auto_mcp_and_runway_mcp_are_local_non_browser_and_refuse_produce_loop(self) -> None:
+    def test_auto_mcp_and_runway_mcp_are_local_non_browser_and_refuse_retired_produce(self) -> None:
         self.assertEqual(generation_settings.model_bounds('runway:gen4_turbo'), (4, 30))
+        self.assertEqual(generation_settings.GENERATION_PROVIDERS, ('auto_mcp', 'runway_mcp', 'higgsfield_mcp'))
         for prov in ('auto_mcp', 'runway_mcp', 'higgsfield_mcp'):
             self.assertEqual(vcr.owner_resource('seedance', 'production', provider=prov), 'local')
             self.assertEqual(vcr.owner_resource('image_creator_01', 'production', provider=prov), 'local')
             self.assertEqual(lane_sessions.browser_stack_problem('seedance:production', provider=prov), '')
             proj = self._init(slug=f'prod-{prov}', provider=prov)
-            with self.assertRaisesRegex(SystemExit, 'PRODUCE_RUNWAY_ONLY'):
+            with self.assertRaisesRegex(SystemExit, 'PRODUCE_UNLIMITED_RETIRED'):
                 vcr.produce(SimpleNamespace(project=str(proj), credits=True, first_check_min=None,
                                             recheck_min=None, max_sessions=5, session_timeout_min=10, owner_wait_sec=10))
+        # Historical manifests with retired Unlimited provider values read cleanly as auto_mcp without crashing.
+        for retired in ('runway_ego', 'higgsfield_web'):
+            legacy_dir = self.root / f'legacy-{retired}'
+            write(legacy_dir / 'manifest.json', {'generation_provider': retired})
+            self.assertEqual(generation_settings.project_provider(legacy_dir), 'auto_mcp')
+            self.assertTrue(generation_settings.is_credit_based(legacy_dir))
+            with self.assertRaisesRegex(SystemExit, 'unknown generation provider'):
+                vcr.init_project(SimpleNamespace(slug=f'bad-{retired}', brief='x', mode=vcr.NO_I2V_MODE,
+                                                 provider=retired, preprod=True, author='codex'))
 
     def test_pinned_higgsfield_mcp_and_runway_mcp_work_without_cycle_dates(self) -> None:
         # Backward compatibility: explicit higgsfield_mcp project still runs without mcp_credit_cycles.json.
@@ -472,15 +482,18 @@ class DualMcpCycleRouterTests(unittest.TestCase):
         self.assertEqual(nxt_rw['default_execution']['action'], 'RUNWAY_MCP_VIDEO_PRODUCTION')
         self.assertEqual(nxt_rw['default_execution']['selected_provider'], 'runway_mcp')
 
-    def test_docs_reflect_dual_mcp_cycle_priority_policy(self) -> None:
+    def test_docs_reflect_dual_mcp_cycle_priority_policy_and_unlimited_retirement(self) -> None:
         agents = (ROOT / 'runtime/AGENTS.md').read_text(encoding='utf-8')
         for marker in ('auto_mcp', 'runway_mcp', 'higgsfield_mcp', 'mcp_credit_cycles.json',
-                       'MCP_CREDITS_EXHAUSTED', 'mcp-cycles', 'higgsfield_web', 'runway_ego'):
+                       'MCP_CREDITS_EXHAUSTED', 'mcp-cycles', 'Suno', 'Google Flow'):
             self.assertIn(marker, agents)
+        for retired in ('higgsfield_web', 'runway_ego'):
+            self.assertNotIn(retired, agents)
         ga = (ROOT / 'GLOBAL_AGENTS.md').read_text(encoding='utf-8')
         self.assertIn('auto_mcp', ga)
         self.assertIn('Runway MCP', ga)
         self.assertIn('Higgsfield MCP', ga)
+        self.assertNotIn('runway_ego', ga)
 
 
 if __name__ == '__main__':

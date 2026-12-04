@@ -1,13 +1,20 @@
 # Contract: Dual MCP Reset-Cycle Priority Routing (Runway MCP + Higgsfield MCP)
 
 - Date: 2026-12-05
-- Owner directive: `"이제 로직을 좀 변경하고 싶은데, 런웨이 계정을 살릴 수 있게 됐어, 이거 이제 언리미티드 아니니까 mcp로 해서 활용하려고 함. 런웨이와 힉스필드 각각의 리셋 주기를 활용하고 더 빨리 돌아오는 것을 우선으로 쓰고 이후 크레딧이 마르면 그 다음꺼를 쓰도록 워크플로우 조정해줘"`
+- Owner directives:
+  - `"이제 로직을 좀 변경하고 싶은데, 런웨이 계정을 살릴 수 있게 됐어, 이거 이제 언리미티드 아니니까 mcp로 해서 활용하려고 함. 런웨이와 힉스필드 각각의 리셋 주기를 활용하고 더 빨리 돌아오는 것을 우선으로 쓰고 이후 크레딧이 마르면 그 다음꺼를 쓰도록 워크플로우 조정해줘"`
+  - `"이제 언리미티드는 없으니까 워크플로우에서 언리미티드 로직은 없애, 이제 품질에 집중한다"`
 - Canonical repo: `/Users/gnudas/Documents/Codex/video-team-workflow` (`video-team-v5-unblock-lanes`)
 - Live deployment targets: `/Users/gnudas/Documents/Codex/video-team-runtime`, `~/.codex/skills/{videodirector,seedance-prompt-en,seedance25-prompt-en}`, `~/.codex/AGENTS.md`, `~/.orca/bots/{vt-director,vt-browser,vt-seedance-prompt,vt-audio}/SOUL.md`, `/Users/gnudas/claude-work/orca-video-bots/README.md`
 
 ## Scope
 
-1. **Dual MCP default route (`auto_mcp`) + pinned single MCP routes (`runway_mcp`, `higgsfield_mcp`)**:
+1. **Unlimited logic completely retired · 100% quality focus**:
+   - Removed the Unlimited 15-second packing floor (`SHORTER_DURATION_EXPLICIT_USER_OR_BRIEF_REQUIRED`, `multi_shot_source_requires_15s`, Unlimited `default_duration_sec=15` lock initialization). Every block uses the exact optimal duration the scene needs (`>= model min`: 4–30 s for Seedance 2.5 / MAGI-2 / `runway:*` / `higgsfield:*`, 5–15 s for Seedance 2.0).
+   - Removed `higgsfield_web` and `runway_ego` from active `GENERATION_PROVIDERS` and CLI (`init`, `set-provider`) and retired the Runway Unlimited `produce` loop (`PRODUCE_UNLIMITED_RETIRED`). Historical manifests with retired provider values still read safely without crashing (normalizing to `auto_mcp`).
+   - Ego Lite browser routes are strictly restricted to pure non-MCP tools: **Suno (`music`, generate-only)** and **Google Flow (`flow`, explicit opt-in)**.
+
+2. **Dual MCP single image/video standard (`auto_mcp`) + pinned single MCP (`runway_mcp`, `higgsfield_mcp`)**:
    - New projects (`video-codex-runtime init`) default to `--provider auto_mcp`.
    - Supported credit-based MCP servers:
      - `runway_mcp`: `runwayml` (`https://mcp.runwayml.com/mcp`)
