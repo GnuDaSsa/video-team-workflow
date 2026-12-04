@@ -1,14 +1,14 @@
 {
-  "currentGoal": "Switch default video-team image/video generation route to Higgsfield MCP while preserving auxiliary ego lite routes (Higgsfield Web, Suno, Flow, Runway legacy)",
+  "currentGoal": "Upgrade video-team generation workflow to dual MCP reset-cycle priority routing (auto_mcp: Runway MCP + Higgsfield MCP, soonest reset first with automatic credit-exhaustion fallback) while preserving auxiliary ego lite routes",
   "status": "complete",
-  "currentContract": "docs/contracts/2026-12-01-higgsfield-mcp-default-route.md",
+  "currentContract": "docs/contracts/2026-12-05-dual-mcp-cycle-priority-route.md",
   "blockers": [],
-  "nextStep": "Owner reviews proposed bot SOUL.md / orca-video-bots/README.md updates and pushes the verified local commit when ready.",
-  "lastUpdated": "2026-12-01T00:43:00+09:00",
+  "nextStep": "Owner provides monthly reset days for runway_mcp and higgsfield_mcp to record via `video-codex-runtime mcp-cycles set`, and approves pushing the local commit when ready.",
+  "lastUpdated": "2026-12-05T01:02:00+09:00",
   "verification": {
     "lastResult": "PASS",
-    "lastCommand": "py_compile (workflow + live); unittest discover runtime/tests (350 OK, incl. 7 new Higgsfield MCP tests); zsh -n deploy script; git diff --check; scoped archived deploy (21 files) + live CLI smoke test",
-    "notes": "No live paid Higgsfield MCP generation, no remote git push, no bot SOUL.md edits. Pre-existing unrelated dirty files in video-team-workflow left unstaged."
+    "lastCommand": "py_compile (workflow + live); unittest discover runtime/tests (363 OK, incl. 13 new dual MCP cycle routing tests); git diff --check; hash-verified live sync to video-team-runtime, Codex skills, GLOBAL_AGENTS, 4 bot SOUL.md files, and orca-video-bots/README.md + live CLI smoke test",
+    "notes": "No live paid Runway/Higgsfield MCP generation, no remote git push. Pre-existing unrelated dirty/untracked files in video-team-workflow left unstaged."
   },
   "recentCloseouts": [
     {

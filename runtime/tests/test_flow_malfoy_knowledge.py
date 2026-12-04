@@ -11,7 +11,7 @@ class FlowMalfoyKnowledgeTests(unittest.TestCase):
         rail = (ROOT / 'runtime/AGENTS.md').read_text()
         self.assertIn('flow_malfoy_composite', rail)
         self.assertIn('추가 “말포이식” 호출', rail)
-        self.assertIn('프로바이더 기본값은 `higgsfield_mcp`', rail)
+        self.assertIn('프로바이더 기본값은 `auto_mcp`', rail)
 
     def test_discoverable_from_director(self):
         for path in ('codex-skills/videodirector/SKILL.md',):

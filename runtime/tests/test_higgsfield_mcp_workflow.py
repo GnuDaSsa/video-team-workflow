@@ -148,8 +148,17 @@ class HiggsfieldMcpDefaultWorkflowTests(unittest.TestCase):
         if approve_images:
             preprod.lock_stage(project, 'images')
 
-    def test_init_defaults_to_higgsfield_mcp_with_credit_duration_lock(self) -> None:
-        project = self._init()
+    def test_init_defaults_to_auto_mcp_and_preserves_higgsfield_mcp_compat(self) -> None:
+        project_auto = self._init(slug='auto-demo')
+        manifest_auto = json.loads((project_auto / 'manifest.json').read_text(encoding='utf-8'))
+        state_auto = json.loads((project_auto / 'state.json').read_text(encoding='utf-8'))
+        self.assertEqual(manifest_auto['generation_provider'], 'auto_mcp')
+        self.assertEqual(state_auto['generation_provider'], 'auto_mcp')
+        self.assertEqual(generation_settings.project_provider(project_auto), 'auto_mcp')
+        self.assertTrue(generation_settings.is_credit_based(project_auto))
+
+        # Explicit higgsfield_mcp projects remain fully supported and credit-based (v5.2 compat).
+        project = self._init(slug='hf-compat', provider='higgsfield_mcp')
         manifest = json.loads((project / 'manifest.json').read_text(encoding='utf-8'))
         state = json.loads((project / 'state.json').read_text(encoding='utf-8'))
         self.assertEqual(manifest['generation_provider'], 'higgsfield_mcp')
@@ -164,7 +173,8 @@ class HiggsfieldMcpDefaultWorkflowTests(unittest.TestCase):
 
     def test_credit_mode_allows_4s_and_8s_storyboard_shelf_attest_and_higgsfield_models(self) -> None:
         for model in ('MAGI-2', 'Seedance 2.5', 'higgsfield:kling-2.1'):
-            project = self._init(slug=f'hf-{model.replace(":", "-").replace(".", "").lower()}')
+            project = self._init(slug=f'hf-{model.replace(":", "-").replace(".", "").lower()}',
+                                 provider='higgsfield_mcp')
             self._seed_preprod_until_images(project, model=model)
             # Storyboard lock synced per-block durations (4s, 8s) automatically without 15s floor.
             errs, exp1 = generation_settings.expected_duration(project, 'B01')
@@ -214,7 +224,7 @@ class HiggsfieldMcpDefaultWorkflowTests(unittest.TestCase):
         self.assertTrue(any('unknown_provider_model' in e for e in errs_unk))
 
     def test_next_routes_p3_and_p5_to_higgsfield_mcp_and_advances_after_record_mcp_output(self) -> None:
-        project = self._init(slug='hf-next')
+        project = self._init(slug='hf-next', provider='higgsfield_mcp')
         self._seed_preprod_until_images(project, model='Seedance 2.5', approve_images=False)
         nxt_p3 = self._next(project)
         self.assertEqual(nxt_p3['generation_provider'], 'higgsfield_mcp')
@@ -326,10 +336,12 @@ class HiggsfieldMcpDefaultWorkflowTests(unittest.TestCase):
         self.assertIn('runway_ego', img_tpl)
         vid_tpl = (ROOT / 'runtime/templates/seedance.md').read_text(encoding='utf-8')
         self.assertIn('HIGGSFIELD_MCP_VIDEO_PRODUCTION', vid_tpl)
+        self.assertIn('MCP_VIDEO_PRODUCTION', vid_tpl)
         self.assertIn('record-mcp-output', vid_tpl)
         self.assertIn('runway_ego', vid_tpl)
         vd = (ROOT / 'codex-skills/videodirector/SKILL.md').read_text(encoding='utf-8')
         self.assertIn('Higgsfield MCP', vd)
+        self.assertIn('Runway MCP', vd)
         self.assertIn('higgsfield_web', vd)
 
 

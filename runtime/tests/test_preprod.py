@@ -278,7 +278,8 @@ class PreprodPipelineTests(unittest.TestCase):
 
     def _next(self) -> dict:
         out = io.StringIO()
-        with mock.patch.object(video_codex_runtime.lane_sessions, 'load_policy',
+        with mock.patch.object(video_codex_runtime, 'PROJECT_ROOT', self.root), \
+             mock.patch.object(video_codex_runtime.lane_sessions, 'load_policy',
                                return_value={'auto_lane_sessions': True, 'approval_quote': 'q'}), \
              contextlib.redirect_stdout(out):
             video_codex_runtime.next_cmd(SimpleNamespace(project=str(self.project)))
@@ -313,8 +314,17 @@ class PreprodPipelineTests(unittest.TestCase):
         self.assertEqual((gate['action'], gate['gate']), ('ASK_USER', 'shelf_release'))
         preprod.release_shelf(self.project, ['B01'], '릴리스')
         nxt = self._next()
-        # Default generation_provider is higgsfield_mcp (owner 2026-12-01): P5 routes to Higgsfield MCP, not Runway produce.
-        self.assertEqual(nxt['action'], 'HIGGSFIELD_MCP_VIDEO_PRODUCTION')
+        # Default generation_provider is auto_mcp (owner 2026-12-05): unconfigured reset cycles prompt setup first.
+        self.assertEqual(nxt['action'], 'MCP_CYCLE_CONFIG_REQUIRED')
+        self.assertIn('mcp-cycles set', nxt['commands'][0])
+        # Once reset cycles are configured, P5 routes to dual MCP (MCP_VIDEO_PRODUCTION) with selected + fallback providers.
+        import mcp_credit_cycles
+        mcp_credit_cycles.update_provider_cycle('runway_mcp', runtime_root=self.root, reset_day=10, remaining_credits=200)
+        mcp_credit_cycles.update_provider_cycle('higgsfield_mcp', runtime_root=self.root, reset_day=20, remaining_credits=300)
+        nxt = self._next()
+        self.assertEqual(nxt['action'], 'MCP_VIDEO_PRODUCTION')
+        self.assertIn(nxt['selected_provider'], ('runway_mcp', 'higgsfield_mcp'))
+        self.assertIsNotNone(nxt['fallback_provider'])
         self.assertIn('preprod shelf-verify --project', nxt['commands'][0])
         # Switching explicitly to runway_ego restores the Runway produce loop.
         with contextlib.redirect_stdout(io.StringIO()):

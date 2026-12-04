@@ -19,6 +19,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_gates  # shared gate/status-enum/validation logic (P1/P2/P3)
 import generation_settings
+import mcp_credit_cycles
 import media_registry
 import model_routing
 import video_knowledge_router
@@ -499,7 +500,7 @@ def set_mode(args) -> None:
 
 
 def set_provider_cmd(args) -> None:
-    """Explicitly switch a project's generation provider route (higgsfield_mcp|higgsfield_web|runway_ego)."""
+    """Explicitly switch a project's generation provider route (auto_mcp|runway_mcp|higgsfield_mcp|higgsfield_web|runway_ego)."""
     project = Path(args.project).expanduser().resolve()
     provider = args.provider
     if provider not in generation_settings.GENERATION_PROVIDERS:
@@ -541,14 +542,147 @@ def set_provider_cmd(args) -> None:
     }, ensure_ascii=False, indent=2))
 
 
+def _parse_optional_bool(raw: str | None) -> bool | None:
+    if raw is None:
+        return None
+    low = str(raw).strip().lower()
+    if low in ('true', '1', 'yes', 'on'):
+        return True
+    if low in ('false', '0', 'no', 'off'):
+        return False
+    raise SystemExit(f'INVALID_BOOL: {raw} (use true or false)')
+
+
+def mcp_cycles_cmd(args) -> None:
+    """Manage dual MCP credit reset cycles (Runway MCP + Higgsfield MCP) and priority selection."""
+    project = Path(args.project).expanduser().resolve() if getattr(args, 'project', None) else None
+    action = args.cycles_action
+    if action == 'set':
+        credits_val = None
+        clear_credits = False
+        if getattr(args, 'credits', None) is not None:
+            raw_c = str(args.credits).strip().lower()
+            if raw_c in ('null', 'none', 'unknown', 'clear'):
+                clear_credits = True
+            else:
+                try:
+                    credits_val = float(raw_c)
+                except ValueError as exc:
+                    raise SystemExit(f'INVALID_CREDITS: {args.credits}') from exc
+        try:
+            updated = mcp_credit_cycles.update_provider_cycle(
+                args.provider,
+                project=project,
+                runtime_root=PROJECT_ROOT,
+                enabled=_parse_optional_bool(getattr(args, 'enabled', None)),
+                reset_day=getattr(args, 'reset_day', None),
+                clear_reset_day=bool(getattr(args, 'clear_reset_day', False)),
+                next_reset_at=getattr(args, 'next_reset_at', None),
+                clear_next_reset_at=bool(getattr(args, 'clear_next_reset_at', False)),
+                remaining_credits=credits_val,
+                clear_remaining_credits=clear_credits,
+                min_reserve_credits=getattr(args, 'min_reserve', None),
+                status=getattr(args, 'status', None),
+                note=getattr(args, 'note', None),
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        decision = mcp_credit_cycles.select_mcp_provider(
+            project=project, runtime_root=PROJECT_ROOT, now=getattr(args, 'now', None))
+        print(json.dumps({**updated, 'current_routing': decision}, ensure_ascii=False, indent=2))
+        return
+
+    preferred = getattr(args, 'provider', None)
+    if not preferred and project is not None:
+        p_prov = generation_settings.project_provider(project)
+        if generation_settings.is_mcp_provider(p_prov):
+            preferred = p_prov
+    try:
+        decision = mcp_credit_cycles.select_mcp_provider(
+            project=project,
+            runtime_root=PROJECT_ROOT,
+            required_credits=float(getattr(args, 'required', 0.0) or 0.0),
+            now=getattr(args, 'now', None),
+            preferred_provider=preferred or generation_settings.PROVIDER_AUTO_MCP,
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+
+    if action == 'show':
+        data, sources = mcp_credit_cycles.load_cycles(project=project, runtime_root=PROJECT_ROOT)
+        payload = {
+            'schema_version': data['schema_version'],
+            'global_path': str(mcp_credit_cycles.global_cycles_path(PROJECT_ROOT)),
+            'project_path': str(mcp_credit_cycles.project_cycles_path(project)) if project else None,
+            'config_sources': sources,
+            'providers': data['providers'],
+            'routing': decision,
+        }
+        if getattr(args, 'text', False):
+            print(mcp_credit_cycles.format_human_summary(decision))
+        else:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+
+    if getattr(args, 'text', False):
+        print(mcp_credit_cycles.format_human_summary(decision))
+    else:
+        print(json.dumps(decision, ensure_ascii=False, indent=2))
+    if getattr(args, 'strict', False) and not decision.get('ok'):
+        raise SystemExit(2)
+
+
+def _resolve_record_mcp_provider(project: Path, asset: dict, explicit: str | None) -> str:
+    asset_prov = str(asset.get('provider') or '').strip()
+    asset_mcp: str | None = None
+    for candidate in mcp_credit_cycles.MCP_PROVIDERS:
+        if asset_prov == candidate or asset_prov.startswith(f'{candidate}:'):
+            asset_mcp = candidate
+            break
+    if explicit:
+        if explicit not in mcp_credit_cycles.MCP_PROVIDERS:
+            raise SystemExit(f'INVALID_MCP_PROVIDER: {explicit}; valid={mcp_credit_cycles.MCP_PROVIDERS}')
+        if asset_mcp and asset_mcp != explicit:
+            raise SystemExit(
+                f'MCP_PROVIDER_MISMATCH: --provider {explicit} conflicts with registered asset provider {asset_prov}')
+        return explicit
+    if asset_mcp:
+        return asset_mcp
+    proj_prov = generation_settings.project_provider(project)
+    if proj_prov in mcp_credit_cycles.MCP_PROVIDERS:
+        return proj_prov
+    if proj_prov == generation_settings.PROVIDER_AUTO_MCP:
+        routing = mcp_credit_cycles.select_mcp_provider(
+            project=project, runtime_root=PROJECT_ROOT, preferred_provider=proj_prov)
+        if routing.get('selected_provider'):
+            return routing['selected_provider']
+    raise SystemExit(
+        'MCP_PROVIDER_REQUIRED: pass --provider runway_mcp|higgsfield_mcp '
+        '(or ingest asset with --provider <runway_mcp|higgsfield_mcp>:<model>)')
+
+
 def record_mcp_output_cmd(args) -> None:
-    """Record a verified Higgsfield MCP image/video candidate into project state and review queues."""
+    """Record a verified Runway MCP / Higgsfield MCP image or video candidate into project state and review queues."""
     project = Path(args.project).expanduser().resolve()
     asset = media_registry.get_asset(project, args.asset_id)
     path = Path(asset['current_path'])
     if not path.is_file() or media_registry.sha256(path) != asset['sha256']:
         raise SystemExit(f'ASSET_FILE_MISSING_OR_HASH_MISMATCH: {args.asset_id}')
+    actual_provider = _resolve_record_mcp_provider(project, asset, getattr(args, 'provider', None))
+    credits_used = getattr(args, 'credits_used', None)
+    remaining_credits = getattr(args, 'remaining_credits', None)
+    try:
+        credit_update = mcp_credit_cycles.record_credit_usage(
+            actual_provider,
+            credits_used=credits_used,
+            remaining_credits=remaining_credits,
+            project=project,
+            runtime_root=PROJECT_ROOT,
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     ts = dt.datetime.now().astimezone().isoformat(timespec='seconds')
+    event_prefix = 'RUNWAY_MCP' if actual_provider == generation_settings.PROVIDER_RUNWAY_MCP else 'HIGGSFIELD_MCP'
     if args.block:
         if asset['kind'] != 'video':
             raise SystemExit(f'EXPECTED_VIDEO_ASSET: {args.asset_id} is {asset["kind"]}')
@@ -561,7 +695,7 @@ def record_mcp_output_cmd(args) -> None:
         jobs = list(state.get('provider_jobs') or [])
         entry = {
             'block_id': args.block,
-            'provider': 'higgsfield_mcp',
+            'provider': actual_provider,
             'model': args.model,
             'job_id': args.job_id or None,
             'asset_id': args.asset_id,
@@ -570,20 +704,31 @@ def record_mcp_output_cmd(args) -> None:
             'downloaded': True,
             'recorded_at': ts,
         }
+        if credits_used is not None:
+            entry['credits_used'] = credits_used
+        if remaining_credits is not None:
+            entry['remaining_credits'] = remaining_credits
+        elif credit_update is not None:
+            entry['remaining_credits'] = credit_update['entry'].get('remaining_credits')
         jobs.append(entry)
         state['provider_jobs'] = jobs
         write_json(state_path, state)
-        append_jsonl(project / 'queues' / 'seedance_review_queue.jsonl', {
+        queue_row = {
             'ts': ts,
-            'event': 'HIGGSFIELD_MCP_VIDEO_READY',
+            'event': f'{event_prefix}_VIDEO_READY',
             'block_id': args.block,
             'asset_id': args.asset_id,
             'path': str(path),
             'sha256': asset['sha256'],
-            'provider': 'higgsfield_mcp',
+            'provider': actual_provider,
             'model': args.model,
             'job_id': args.job_id or None,
-        })
+        }
+        if 'credits_used' in entry:
+            queue_row['credits_used'] = entry['credits_used']
+        if 'remaining_credits' in entry:
+            queue_row['remaining_credits'] = entry['remaining_credits']
+        append_jsonl(project / 'queues' / 'seedance_review_queue.jsonl', queue_row)
         all_done = False
         if preprod.is_preprod_project(project):
             released = preprod.released_blocks(project)
@@ -592,12 +737,15 @@ def record_mcp_output_cmd(args) -> None:
             all_done = bool(released) and all(b in produced for b in released) and not waiting
             lane_dir = project / 'lanes' / 'seedance'
             status_obj = json.loads(read(lane_dir / 'status.json') or '{}')
+            pending_blocks = [b for b in released if b not in produced]
             status_obj.update({
                 'lane': 'seedance',
-                'status': 'DONE' if all_done else 'PARTIAL_DONE',
+                'status': 'DONE' if all_done else 'READY_FOR_PRODUCTION',
                 'dispatch_phase': 'production',
-                'provider': 'higgsfield_mcp',
+                'provider': actual_provider,
                 'model': args.model,
+                'produced_blocks': sorted(produced),
+                'pending_blocks': pending_blocks,
                 'updated_at': ts,
                 'provider_jobs': jobs,
             })
@@ -605,25 +753,37 @@ def record_mcp_output_cmd(args) -> None:
             update_manifest_lane(project, 'seedance', status_obj)
         print(json.dumps({
             'ok': True, 'kind': 'video', 'block_id': args.block,
-            'asset_id': args.asset_id, 'all_released_done': all_done, 'entry': entry,
+            'provider': actual_provider, 'asset_id': args.asset_id,
+            'all_released_done': all_done, 'entry': entry,
+            'credit_update': credit_update,
         }, ensure_ascii=False, indent=2))
         return
     if asset['kind'] != 'image':
         raise SystemExit(f'EXPECTED_IMAGE_ASSET: {args.asset_id} is {asset["kind"]}')
-    append_jsonl(project / 'queues' / 'image_review_queue.jsonl', {
+    img_row = {
         'ts': ts,
-        'event': 'HIGGSFIELD_MCP_IMAGE_READY',
+        'event': f'{event_prefix}_IMAGE_READY',
         'ref_id': args.ref,
         'asset_id': args.asset_id,
         'path': str(path),
         'sha256': asset['sha256'],
-        'provider': 'higgsfield_mcp',
+        'provider': actual_provider,
         'model': args.model,
         'job_id': args.job_id or None,
-    })
+    }
+    if credits_used is not None:
+        img_row['credits_used'] = credits_used
+    if remaining_credits is not None:
+        img_row['remaining_credits'] = remaining_credits
+    elif credit_update is not None:
+        img_row['remaining_credits'] = credit_update['entry'].get('remaining_credits')
+    append_jsonl(project / 'queues' / 'image_review_queue.jsonl', img_row)
     print(json.dumps({
         'ok': True, 'kind': 'image', 'ref_id': args.ref,
-        'asset_id': args.asset_id, 'provider': 'higgsfield_mcp', 'model': args.model,
+        'asset_id': args.asset_id, 'provider': actual_provider, 'model': args.model,
+        'credits_used': img_row.get('credits_used'),
+        'remaining_credits': img_row.get('remaining_credits'),
+        'credit_update': credit_update,
     }, ensure_ascii=False, indent=2))
 
 
@@ -707,17 +867,23 @@ def _seedance_phase_contract(project: Path, phase: str, route: dict) -> str:
 - Return the local handoff to the original session executor. Do not spawn a production owner.
 """
     provider = generation_settings.project_provider(project)
-    if provider == generation_settings.PROVIDER_HIGGSFIELD_MCP:
+    if generation_settings.is_mcp_provider(provider):
+        routing = mcp_credit_cycles.select_mcp_provider(
+            project=project, runtime_root=PROJECT_ROOT, preferred_provider=provider)
+        selected = routing.get('selected_provider') or provider
+        fallback = routing.get('fallback_provider') or 'none'
         return f"""
-# MODEL/PHASE CONTRACT — Video production (Higgsfield MCP)
+# MODEL/PHASE CONTRACT — Video production (Dual MCP: {provider})
 
 - This foreground owner is `{route['model'] or 'inherit_session'}` with `{route['reasoning_effort'] or 'session-selected'}` reasoning.
-- Provider route is `higgsfield_mcp` (official Higgsfield MCP `higgsfield`, `https://mcp.higgsfield.ai/mcp`).
+- Provider route is `{provider}` (active MCP: `{selected}`, fallback MCP: `{fallback}`; summary: {routing.get('summary')}).
+- Runway MCP (`runwayml`, `https://mcp.runwayml.com/mcp`) and Higgsfield MCP (`higgsfield`, `https://mcp.higgsfield.ai/mcp`) are both credit-based.
 - Use only current `ATTESTED` / released shelf prompts (`preprod shelf-verify`). Never edit or shorten a released prompt.
-- Use ONLY the owner-designated Higgsfield model; never run unrequested comparison generations across other models.
-- Credit-based duration (AGENTS.md §1.4): generate only the locked scene-needed duration (>= model min, 4s for MAGI-2 / Seedance 2.5).
-- Upload approved reference images via `media_import_url` (or MCP media import), download completed videos, verify via `ffprobe`, ingest via `media_registry.py`, and run `video-codex-runtime record-mcp-output`.
-- Do NOT open Runway, Aside, Chrome, Safari, or ego lite for Higgsfield MCP generation.
+- Use ONLY the owner-designated model; never run unrequested comparison generations across providers or models.
+- Credit-based duration (AGENTS.md §1.4): generate only the locked scene-needed duration (>= model min, 4s for Seedance 2.5 / MAGI-2 / `runway:*` / `higgsfield:*`).
+- If the active MCP runs out of credits on `auto_mcp`, record exhaustion via `mcp-cycles set` and switch to the fallback MCP; if both are exhausted (`MCP_CREDITS_EXHAUSTED`), stop cleanly without unapproved models or paid checkout.
+- Download completed videos, verify via `ffprobe`, ingest via `media_registry.py --provider <runway_mcp|higgsfield_mcp>:<model>`, and run `video-codex-runtime record-mcp-output --provider <runway_mcp|higgsfield_mcp> ...`.
+- Do NOT open Runway browser, Aside, Chrome, Safari, or ego lite for MCP generation.
 """
     if provider == generation_settings.PROVIDER_HIGGSFIELD_WEB:
         return f"""
@@ -893,7 +1059,7 @@ def dispatch_lock():
 def owner_resource(lane: str, phase: str | None, route_key: str | None = None,
                    provider: str | None = None) -> str:
     """'browser' lanes drive ego lite (Suno/Flow/Higgsfield Web/Runway legacy); 'local' lanes run
-    locally or via Higgsfield MCP without occupying an ego lite browser slot.
+    locally or via MCP (auto_mcp/runway_mcp/higgsfield_mcp) without occupying an ego lite browser slot.
     Unknown counts as browser: a misread owner must never let a second browser lane start."""
     key = route_key
     if not key:
@@ -901,7 +1067,7 @@ def owner_resource(lane: str, phase: str | None, route_key: str | None = None,
             key = model_routing.route_key(lane, None if phase in (None, 'lane') else phase)
         except ValueError:
             return 'browser'
-    if provider == generation_settings.PROVIDER_HIGGSFIELD_MCP and key in lane_sessions.RUNWAY_ROUTES:
+    if generation_settings.is_mcp_provider(provider) and key in lane_sessions.RUNWAY_ROUTES:
         return 'local'
     return 'browser' if key in lane_sessions.GUI_ROUTES else 'local'
 
@@ -1002,7 +1168,7 @@ def _dispatch(args) -> None:
         refill = []
         if lane == 'seedance' and phase == 'production' and preprod.is_preprod_project(project):
             released = preprod.released_blocks(project)
-            if provider in (generation_settings.PROVIDER_HIGGSFIELD_MCP, generation_settings.PROVIDER_HIGGSFIELD_WEB):
+            if generation_settings.is_mcp_provider(provider) or provider == generation_settings.PROVIDER_HIGGSFIELD_WEB:
                 req = getattr(args, 'blocks', None)
                 if req:
                     unknown = [b for b in req if b not in released]
@@ -1045,8 +1211,13 @@ def _dispatch(args) -> None:
         previous = lane_dir / lane_sessions.RESULT_NAME
         if previous.exists():
             previous.replace(lane_dir / (lane_sessions.RESULT_NAME + '.prev'))
-        if batch and provider == generation_settings.PROVIDER_HIGGSFIELD_MCP:
-            prompt_text = lane_sessions.higgsfield_mcp_production_prompt(project, batch, remaining, route)
+        if batch and generation_settings.is_mcp_provider(provider):
+            routing = mcp_credit_cycles.select_mcp_provider(
+                project=project, runtime_root=PROJECT_ROOT, preferred_provider=provider)
+            if not routing.get('ok'):
+                raise SystemExit(f"{routing.get('reason_code')}: {routing.get('summary')}")
+            prompt_text = lane_sessions.mcp_production_prompt(
+                project, batch, remaining, route, provider=provider, routing=routing)
         elif batch and provider == generation_settings.PROVIDER_HIGGSFIELD_WEB:
             prompt_text = lane_sessions.higgsfield_web_production_prompt(project, batch, remaining, route)
         elif batch:
@@ -1176,11 +1347,12 @@ def produce(args) -> None:
     if not preprod.is_preprod_project(project):
         raise SystemExit('PRODUCE_NEEDS_PREPROD_PROJECT: legacy projects use dispatch directly')
     provider = generation_settings.project_provider(project)
-    if provider == generation_settings.PROVIDER_HIGGSFIELD_MCP:
+    if generation_settings.is_mcp_provider(provider):
         raise SystemExit(
-            'PRODUCE_RUNWAY_ONLY: project uses generation_provider=higgsfield_mcp (credit-based MCP, not Runway Unlimited). '
-            'Run `preprod shelf-verify`, generate released blocks via Higgsfield MCP with the owner-designated model, '
-            'ingest via `media_registry.py`, and record via `video-codex-runtime record-mcp-output`.')
+            f'PRODUCE_RUNWAY_ONLY: project uses generation_provider={provider} (credit-based MCP, not Runway Unlimited browser). '
+            'Run `mcp-cycles select --project <p>` and `preprod shelf-verify`, generate released blocks via the selected MCP '
+            '(Runway MCP `runwayml` or Higgsfield MCP `higgsfield`) with the owner-designated model, '
+            'ingest via `media_registry.py`, and record via `video-codex-runtime record-mcp-output --provider <runway_mcp|higgsfield_mcp>`.')
     if provider == generation_settings.PROVIDER_HIGGSFIELD_WEB:
         raise SystemExit(
             'PRODUCE_RUNWAY_ONLY: project uses generation_provider=higgsfield_web. '
@@ -1377,7 +1549,9 @@ def workflow(args) -> None:
         'workflow': 'Sequential Codex-only video team',
         'default_generation_provider': generation_settings.DEFAULT_GENERATION_PROVIDER,
         'generation_providers': {
-            generation_settings.PROVIDER_HIGGSFIELD_MCP: 'default: official Higgsfield MCP (credits, scene-needed duration >= model min, owner-designated model)',
+            generation_settings.PROVIDER_AUTO_MCP: 'default: dual MCP reset-cycle priority router (Runway MCP + Higgsfield MCP, soonest reset first with automatic credit-exhaustion fallback, credit-based duration >= model min, owner-designated model only)',
+            generation_settings.PROVIDER_RUNWAY_MCP: 'opt-in pinned: official Runway MCP (runwayml, https://mcp.runwayml.com/mcp, credits)',
+            generation_settings.PROVIDER_HIGGSFIELD_MCP: 'opt-in pinned / v5.2 compat: official Higgsfield MCP (higgsfield, https://mcp.higgsfield.ai/mcp, credits)',
             generation_settings.PROVIDER_HIGGSFIELD_WEB: 'opt-in: higgsfield.ai web Unlimited via ego lite',
             generation_settings.PROVIDER_RUNWAY_EGO: 'legacy/recovery opt-in: Runway Seedream/Seedance via ego lite + produce loop',
         },
@@ -1428,7 +1602,13 @@ def report(args) -> None:
     lines.append(f"[Codex Runtime] {project.name}")
     lines.append(f"project: {project}")
     lines.append(f"phase: {manifest.get('project_phase')}")
-    lines.append(f"generation_provider: {generation_settings.project_provider(project)}")
+    provider = generation_settings.project_provider(project)
+    lines.append(f"generation_provider: {provider}")
+    if generation_settings.is_mcp_provider(provider):
+        routing = mcp_credit_cycles.select_mcp_provider(
+            project=project, runtime_root=PROJECT_ROOT, preferred_provider=provider)
+        lines.append(f"mcp_routing: {routing.get('reason_code')} | selected={routing.get('selected_provider')} | fallback={routing.get('fallback_provider') or 'none'}")
+        lines.append(f"mcp_summary: {routing.get('summary')}")
     lines.append(f"generation_mode: {manifest.get('generation_mode', STANDARD_I2V_MODE)}")
     lines.append(f"sequential_agent_mode: {manifest.get('sequential_agent_mode', True)}")
     lines.append("")
@@ -1554,11 +1734,26 @@ def gate_cmd(args) -> None:
     print(json.dumps({'project': str(project), 'gates': out}, ensure_ascii=False, indent=2))
 
 
+def _mcp_action_name(provider: str, kind: str) -> str:
+    if provider == generation_settings.PROVIDER_HIGGSFIELD_MCP:
+        return 'HIGGSFIELD_MCP_IMAGE_PRODUCTION' if kind == 'image' else 'HIGGSFIELD_MCP_VIDEO_PRODUCTION'
+    if provider == generation_settings.PROVIDER_RUNWAY_MCP:
+        return 'RUNWAY_MCP_IMAGE_PRODUCTION' if kind == 'image' else 'RUNWAY_MCP_VIDEO_PRODUCTION'
+    return 'MCP_IMAGE_PRODUCTION' if kind == 'image' else 'MCP_VIDEO_PRODUCTION'
+
+
 def next_cmd(args) -> None:
     project = Path(args.project).expanduser().resolve()
     result = lane_gates.next_actions(project)
     provider = generation_settings.project_provider(project)
     result['generation_provider'] = provider
+    mcp_routing = (
+        mcp_credit_cycles.select_mcp_provider(
+            project=project, runtime_root=PROJECT_ROOT, preferred_provider=provider)
+        if generation_settings.is_mcp_provider(provider) else None
+    )
+    if mcp_routing is not None:
+        result['mcp_routing'] = mcp_routing
     dispatch = []
     for lane in result.get('next_lanes') or []:
         phase = lane_phase(project, lane)
@@ -1589,37 +1784,95 @@ def next_cmd(args) -> None:
     elif lane_sessions.load_policy(PROJECT_ROOT):
         lanes = [row for row in dispatch if row['lane'] != 'director']
         first = lanes[0] if lanes else None
-        if (first and provider == generation_settings.PROVIDER_HIGGSFIELD_MCP
-                and preprod.is_preprod_project(project)
-                and first['lane'].startswith('image_creator_') and first['phase'] == 'production'):
+        is_mcp_p3 = (first and generation_settings.is_mcp_provider(provider)
+                     and preprod.is_preprod_project(project)
+                     and first['lane'].startswith('image_creator_') and first['phase'] == 'production')
+        is_mcp_p5 = (first and generation_settings.is_mcp_provider(provider)
+                     and preprod.is_preprod_project(project)
+                     and first['lane'] == 'seedance' and first['phase'] == 'production')
+        if (is_mcp_p3 or is_mcp_p5) and mcp_routing and not mcp_routing.get('ok'):
+            rc = mcp_routing.get('reason_code') or 'MCP_CREDITS_EXHAUSTED'
+            action = 'MCP_CYCLE_CONFIG_REQUIRED' if rc == 'CYCLE_CONFIG_REQUIRED' else rc
             result['default_execution'] = {
-                'action': 'HIGGSFIELD_MCP_IMAGE_PRODUCTION',
+                'action': action,
                 'generation_provider': provider,
+                'lane': first['lane'],
+                'phase': 'production',
+                'blocked': True,
+                'reason_code': rc,
+                'selected_provider': None,
+                'fallback_provider': None,
+                'priority_order': mcp_routing.get('priority_order'),
+                'mcp_routing': mcp_routing,
+                'new_owner': False,
+                'new_approval_for_role_change': False,
+                'automatic_model_switch': False,
+                'commands': mcp_routing.get('setup_commands') or [
+                    f"video-codex-runtime mcp-cycles show --project {project}",
+                ],
+                'dispatch_note': mcp_routing.get('summary') or rc,
+            }
+        elif is_mcp_p3 and mcp_routing:
+            selected = mcp_routing['selected_provider']
+            fallback = mcp_routing.get('fallback_provider')
+            meta = mcp_routing.get('selected_meta') or {}
+            ref_hint = (
+                'media_import_url for source_photos/sheets'
+                if selected == generation_settings.PROVIDER_HIGGSFIELD_MCP else
+                'approved source_photos/sheets via Runway MCP'
+            )
+            fb_hint = f'; fallback to {fallback} if credits run out' if fallback else ''
+            result['default_execution'] = {
+                'action': _mcp_action_name(provider, 'image'),
+                'generation_provider': provider,
+                'selected_provider': selected,
+                'selected_mcp_server': meta.get('mcp_server'),
+                'fallback_provider': fallback,
+                'fallback_used': bool(mcp_routing.get('fallback_used')),
+                'fallback_reason': mcp_routing.get('fallback_reason'),
+                'priority_order': mcp_routing.get('priority_order'),
+                'mcp_routing': mcp_routing,
                 'lane': first['lane'],
                 'phase': 'production',
                 'new_owner': False,
                 'new_approval_for_role_change': False,
                 'automatic_model_switch': False,
                 'commands': [
-                    f"video-codex-runtime preprod check --project {project} --stage images  # generate pending refs via Higgsfield MCP (owner-designated image model, media_import_url for source_photos/sheets), ingest via media_registry.py --provider higgsfield_mcp:<model>, record via record-mcp-output, then dispatch image_qc",
+                    f"video-codex-runtime preprod check --project {project} --stage images  # generate pending refs via {meta.get('label', selected)} ({meta.get('mcp_server')}, owner-designated image model, {ref_hint}), ingest via media_registry.py --provider {selected}:<model>, record via record-mcp-output --provider {selected}, then dispatch image_qc",
                 ],
-                'dispatch_note': ('Default route = Higgsfield MCP (credits). Generate pending references with the '
-                                  'owner-designated model only (no comparison runs), upload source_photos/sheets via '
-                                  'media_import_url, register candidates in media/04_images_candidates_이미지후보/, then run image_qc.'),
+                'dispatch_note': (
+                    f"MCP route = {provider} -> selected {selected} ({meta.get('mcp_server')}, credits{fb_hint}). "
+                    f"{mcp_routing.get('summary')} "
+                    'Generate pending references with the owner-designated model only (no comparison runs), '
+                    'register candidates in media/04_images_candidates_이미지후보/, then run image_qc.'
+                ),
             }
-        elif (first and provider == generation_settings.PROVIDER_HIGGSFIELD_MCP
-              and preprod.is_preprod_project(project)
-              and first['lane'] == 'seedance' and first['phase'] == 'production'):
+        elif is_mcp_p5 and mcp_routing:
+            selected = mcp_routing['selected_provider']
+            fallback = mcp_routing.get('fallback_provider')
+            meta = mcp_routing.get('selected_meta') or {}
             released = preprod.released_blocks(project)
             done = lane_sessions.produced_blocks(project)
             pending = [b for b in released if b not in done]
             verify_cmds = [f"video-codex-runtime preprod shelf-verify --project {project} --block {b}"
                            for b in (pending or released)]
+            ref_hint = (
+                'media_import_url for refs, '
+                if selected == generation_settings.PROVIDER_HIGGSFIELD_MCP else ''
+            )
             verify_cmds.append(
-                f"video-codex-runtime record-mcp-output --project {project} --block <BLOCK> --model <owner_model> --asset-id <AST_ID>  # after Higgsfield MCP generate (media_import_url for refs, credit-based duration only), download+ffprobe, and media_registry.py ingest")
+                f"video-codex-runtime record-mcp-output --project {project} --block <BLOCK> --provider {selected} --model <owner_model> --asset-id <AST_ID> [--credits-used <N>] [--remaining-credits <N>]  # after {meta.get('label', selected)} generate ({ref_hint}credit-based duration only), download+ffprobe, and media_registry.py ingest")
+            fb_hint = f'; automatic fallback to {fallback} if credits run out' if fallback else ''
             result['default_execution'] = {
-                'action': 'HIGGSFIELD_MCP_VIDEO_PRODUCTION',
+                'action': _mcp_action_name(provider, 'video'),
                 'generation_provider': provider,
+                'selected_provider': selected,
+                'selected_mcp_server': meta.get('mcp_server'),
+                'fallback_provider': fallback,
+                'fallback_used': bool(mcp_routing.get('fallback_used')),
+                'fallback_reason': mcp_routing.get('fallback_reason'),
+                'priority_order': mcp_routing.get('priority_order'),
+                'mcp_routing': mcp_routing,
                 'lane': 'seedance',
                 'phase': 'production',
                 'released_blocks': released,
@@ -1628,10 +1881,13 @@ def next_cmd(args) -> None:
                 'new_approval_for_role_change': False,
                 'automatic_model_switch': False,
                 'commands': verify_cmds,
-                'dispatch_note': ('Default route = Higgsfield MCP (credits, no 15s Runway Unlimited lock, no Runway produce loop). '
-                                  'Verify each released block with shelf-verify, import refs via media_import_url, generate ONLY with '
-                                  'the owner-designated model (no comparison runs), ingest into media/06_videos_candidates_영상후보/ '
-                                  'with media_registry.py, record via record-mcp-output, then dispatch seedance_qc.'),
+                'dispatch_note': (
+                    f"MCP route = {provider} -> selected {selected} ({meta.get('mcp_server')}, credits, no 15s Runway Unlimited lock, no Runway produce loop{fb_hint}). "
+                    f"{mcp_routing.get('summary')} "
+                    'Verify each released block with shelf-verify, generate ONLY with the owner-designated model '
+                    '(no comparison runs), ingest into media/06_videos_candidates_영상후보/ with media_registry.py, '
+                    f'record via record-mcp-output --provider {selected}, then dispatch seedance_qc.'
+                ),
             }
         else:
             result['default_execution'] = {
@@ -1734,26 +1990,66 @@ def main() -> None:
     p.add_argument('--mode', choices=GENERATION_MODES, default=NO_I2V_MODE)
     p.add_argument('--provider', choices=generation_settings.GENERATION_PROVIDERS,
                    default=generation_settings.DEFAULT_GENERATION_PROVIDER,
-                   help='generation provider route: higgsfield_mcp (default), higgsfield_web (ego lite Unlimited), or runway_ego (legacy/recovery)')
+                   help='generation provider route: auto_mcp (default: Runway+Higgsfield MCP reset-cycle priority), runway_mcp, higgsfield_mcp, higgsfield_web (ego lite Unlimited), or runway_ego (legacy/recovery)')
     p.add_argument('--no-preprod', dest='preprod', action='store_false',
                    help='legacy rail without the fixed preprod/ stages (new projects use preprod by default)')
     p.add_argument('--author', choices=('claude', 'codex'), default='',
                    help='authoring mode chosen by the user; omit to ask at P0')
     p.set_defaults(func=init_project, preprod=True)
 
-    p = sub.add_parser('set-provider', help='switch a project between higgsfield_mcp (default), higgsfield_web, and runway_ego')
+    p = sub.add_parser('set-provider', help='switch a project between auto_mcp (default), runway_mcp, higgsfield_mcp, higgsfield_web, and runway_ego')
     p.add_argument('--project', required=True)
     p.add_argument('--provider', choices=generation_settings.GENERATION_PROVIDERS, required=True)
     p.set_defaults(func=set_provider_cmd)
 
-    p = sub.add_parser('record-mcp-output', help='record a verified Higgsfield MCP image/video candidate into state and review queues')
+    p = sub.add_parser('mcp-cycles', help='configure, inspect, and test dual MCP reset-cycle priority routing (Runway MCP + Higgsfield MCP)')
+    csub = p.add_subparsers(dest='cycles_action', required=True)
+
+    cp = csub.add_parser('show', help='show merged MCP credit reset cycles and current priority routing')
+    cp.add_argument('--project', default='', help='optional project path to include project-level override')
+    cp.add_argument('--provider', choices=generation_settings.MCP_PROVIDER_ROUTES, default=None,
+                    help='optional routing mode override (auto_mcp|runway_mcp|higgsfield_mcp)')
+    cp.add_argument('--now', default=None, help='optional ISO8601 timestamp for deterministic evaluation')
+    cp.add_argument('--text', action='store_true', help='print compact human-readable summary instead of JSON')
+    cp.set_defaults(func=mcp_cycles_cmd)
+
+    cp = csub.add_parser('set', help='update reset cycle / credits / status for runway_mcp or higgsfield_mcp')
+    cp.add_argument('--provider', choices=mcp_credit_cycles.MCP_PROVIDERS, required=True)
+    cp.add_argument('--project', default='', help='optional project path (writes project override instead of global config)')
+    cp.add_argument('--reset-day', type=int, default=None, help='monthly reset day (1..31; short months clamped)')
+    cp.add_argument('--clear-reset-day', action='store_true')
+    cp.add_argument('--next-reset-at', default=None, help='explicit ISO8601 next reset timestamp (e.g. 2026-12-10T00:00:00+09:00)')
+    cp.add_argument('--clear-next-reset-at', action='store_true')
+    cp.add_argument('--credits', default=None, help='remaining credits number (>=0) or "unknown"/"null" to clear')
+    cp.add_argument('--min-reserve', type=float, default=None, help='minimum reserve credits threshold (default 0)')
+    cp.add_argument('--status', choices=mcp_credit_cycles.VALID_STATUSES, default=None)
+    cp.add_argument('--enabled', default=None, help='true or false')
+    cp.add_argument('--note', default=None, help='optional note')
+    cp.add_argument('--now', default=None, help='optional ISO8601 timestamp for current_routing preview')
+    cp.set_defaults(func=mcp_cycles_cmd)
+
+    cp = csub.add_parser('select', help='evaluate which MCP provider should run next (with automatic fallback)')
+    cp.add_argument('--project', default='', help='optional project path')
+    cp.add_argument('--required', type=float, default=0.0, help='required credits for the upcoming generation (default 0 => > reserve)')
+    cp.add_argument('--provider', choices=generation_settings.MCP_PROVIDER_ROUTES, default=None,
+                    help='optional routing mode override (auto_mcp|runway_mcp|higgsfield_mcp)')
+    cp.add_argument('--now', default=None, help='optional ISO8601 timestamp for deterministic testing')
+    cp.add_argument('--text', action='store_true', help='print compact human-readable summary instead of JSON')
+    cp.add_argument('--strict', action='store_true', help='exit with code 2 when blocked (CYCLE_CONFIG_REQUIRED or MCP_CREDITS_EXHAUSTED)')
+    cp.set_defaults(func=mcp_cycles_cmd)
+
+    p = sub.add_parser('record-mcp-output', help='record a verified Runway MCP or Higgsfield MCP image/video candidate into state and review queues')
     p.add_argument('--project', required=True)
     target = p.add_mutually_exclusive_group(required=True)
     target.add_argument('--block', help='storyboard block ID (video output)')
     target.add_argument('--ref', help='image reference ID (image output)')
-    p.add_argument('--model', required=True, help='owner-designated Higgsfield model actually used')
+    p.add_argument('--provider', choices=mcp_credit_cycles.MCP_PROVIDERS, default=None,
+                   help='actual MCP provider used (runway_mcp or higgsfield_mcp; inferred from asset/project if omitted)')
+    p.add_argument('--model', required=True, help='owner-designated MCP model actually used')
     p.add_argument('--asset-id', required=True, help='registered asset_id from media_registry.py ingest')
-    p.add_argument('--job-id', default='', help='optional Higgsfield MCP job/request ID')
+    p.add_argument('--job-id', default='', help='optional MCP job/request ID')
+    p.add_argument('--credits-used', type=float, default=None, help='optional credits spent on this generation (decrements cached balance if known)')
+    p.add_argument('--remaining-credits', type=float, default=None, help='optional live remaining credits reported after generation')
     p.set_defaults(func=record_mcp_output_cmd)
 
     p = sub.add_parser('archive', help='move a finished project from the local disk to the SSD archive (verified copy, paths rewritten)')

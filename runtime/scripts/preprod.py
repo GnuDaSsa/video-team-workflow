@@ -498,7 +498,7 @@ def write_shelf_brief(project: Path, block_id: str) -> Path:
         'resolution': gen['resolution'] or (b.get('resolution') or '720p'), 'audio': 'OFF' if block['audio_route'] == 'silent' else 'ON',
         'mode': 'Multi-reference', 'audio_route': block['audio_route'],
     }
-    tier = concept.get('generation_tier') or ('Credits' if provider == generation_settings.PROVIDER_HIGGSFIELD_MCP else None)
+    tier = concept.get('generation_tier') or ('Credits' if generation_settings.is_mcp_provider(provider) else None)
     if tier:
         settings['generation_tier'] = tier
     write_json(out / 'settings.json', settings)
@@ -507,11 +507,14 @@ def write_shelf_brief(project: Path, block_id: str) -> Path:
     shots = block['shots']
     header = (f'{block["duration_sec"]} seconds, one continuous shot:' if len(shots) == 1
               else f'{block["duration_sec"]} seconds, {len(shots)} shots:')
-    limit_note = (f'- Keep Higgsfield MCP prompts within ~6,500 chars (hard limit {PROMPT_LIMIT} chars). '
-                  'No file names, paths, gate words or notes. Owner-designated model only; if submitting to MAGI-2, '
-                  'adapt `@ImageN` to `Image N` at submission time while keeping `@ImageN` in the shelf.'
-                  if provider == generation_settings.PROVIDER_HIGGSFIELD_MCP else
-                  f'- No length target; Runway accepts up to {PROMPT_LIMIT} chars. No file names, paths, gate words or notes.')
+    if generation_settings.is_mcp_provider(provider):
+        limit_note = (f'- Dual MCP route (`{provider}`: Runway MCP `runwayml` / Higgsfield MCP `higgsfield`). '
+                      f'Keep prompts within ~6,500 chars when Higgsfield MCP may run (hard limit {PROMPT_LIMIT} chars). '
+                      'No file names, paths, gate words or notes. Owner-designated model only (no comparison runs); '
+                      'if submitting to MAGI-2, adapt `@ImageN` to `Image N` in the payload while keeping `@ImageN` in the shelf.')
+    else:
+        limit_note = (f'- No length target; Runway accepts up to {PROMPT_LIMIT} chars. '
+                      'No file names, paths, gate words or notes.')
     lines = [f'# Shelf brief {block_id} (generated; do not edit)', '',
              f'Provider route: `{provider}` | Model: `{gen["model"]}` | Duration: `{block["duration_sec"]}s`.',
              'Write `prompt.txt` in English. Production will submit it unchanged.', '',
@@ -631,7 +634,8 @@ def lint_warnings(project: Path, stage: str, block_id: str = '') -> list[dict]:
             allow = (_block(project, block_id).get('lint_allow') or [])
             out += _lint_rows(prompt_lint.lint(text, 'seedance_prompt', allow),
                               f'shelf:{block_id}')
-            if (generation_settings.project_provider(project) == generation_settings.PROVIDER_HIGGSFIELD_MCP
+            if (generation_settings.project_provider(project) in (
+                    generation_settings.PROVIDER_AUTO_MCP, generation_settings.PROVIDER_HIGGSFIELD_MCP)
                     and len(nfc(text)) > 6500 and 'higgsfield_prompt_over_6500' not in allow):
                 out.append({'id': 'higgsfield_prompt_over_6500', 'where': f'shelf:{block_id}',
                             'match': f'{len(nfc(text))} chars',

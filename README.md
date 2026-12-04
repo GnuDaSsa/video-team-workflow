@@ -7,9 +7,9 @@ this repository. Active rules are latest-only; history belongs to Git/archive.
 
 디렉터는 **메인 스레드**(Claude Code 또는 Codex 대화)다. 사용자 확인과 진행 판단만
 하고, 각 레인은 `video-codex-runtime next`의 `default_execution`에 따라 진행한다.
-**기본 이미지·영상 생성 경로는 Higgsfield MCP(`--provider higgsfield_mcp`, 크레딧제·필요 길이만·owner 지정 모델 필수)**다.
-Higgsfield 웹 무제한(`higgsfield_web`), Suno 음악(`music`, 생성만), Google Flow(`flow`),
-그리고 레거시·복구용 Runway(`runway_ego`, `produce` 루프)는 Ego Lite(`ego_bridge.py`)로 분리 유지한다.
+**기본 이미지·영상 생성 경로는 듀얼 MCP 리셋 주기 우선 라우터(`--provider auto_mcp`: Runway MCP `runwayml` + Higgsfield MCP `higgsfield`, 더 빨리 돌아오는 리셋 주기 우선 소진 후 크레딧 소진 시 자동 폴백, 크레딧제·필요 길이만·owner 지정 모델 필수)**다.
+단일 고정 선택(`runway_mcp`, `higgsfield_mcp`)도 지원하며, Higgsfield 웹 무제한(`higgsfield_web`), Suno 음악(`music`, 생성만), Google Flow(`flow`),
+그리고 레거시·복구용 Runway 브라우저(`runway_ego`, `produce` 루프)는 Ego Lite(`ego_bridge.py`)로 분리 유지한다.
 머신 전체 동시 실행은 브라우저 레인 최대 3 + 로컬 레인 1. 자세한 규칙은 `runtime/AGENTS.md`.
 
 `Director → Music Lock → Planner → Image → Image QC → Seedance prompting →

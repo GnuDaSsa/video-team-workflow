@@ -18,11 +18,21 @@ MIN_DURATION_SEC = 4
 MAX_DURATION_SEC = 30  # Seedance 2.5 / MAGI-2 / Higgsfield ceiling; per-model bounds in MODEL_DURATION_BOUNDS
 MODEL_MAX_DURATION_SEC = {'Seedance 2.0': 15, 'Seedance 2.5': 30, 'MAGI-2': 30}
 MODEL_MIN_DURATION_SEC = {'Seedance 2.0': 5, 'Seedance 2.5': 4, 'MAGI-2': 4}
+PROVIDER_AUTO_MCP = 'auto_mcp'
+PROVIDER_RUNWAY_MCP = 'runway_mcp'
 PROVIDER_HIGGSFIELD_MCP = 'higgsfield_mcp'
 PROVIDER_HIGGSFIELD_WEB = 'higgsfield_web'
 PROVIDER_RUNWAY_EGO = 'runway_ego'
-GENERATION_PROVIDERS = (PROVIDER_HIGGSFIELD_MCP, PROVIDER_HIGGSFIELD_WEB, PROVIDER_RUNWAY_EGO)
-DEFAULT_GENERATION_PROVIDER = PROVIDER_HIGGSFIELD_MCP
+MCP_PROVIDERS = (PROVIDER_RUNWAY_MCP, PROVIDER_HIGGSFIELD_MCP)
+MCP_PROVIDER_ROUTES = (PROVIDER_AUTO_MCP, PROVIDER_RUNWAY_MCP, PROVIDER_HIGGSFIELD_MCP)
+GENERATION_PROVIDERS = (
+    PROVIDER_AUTO_MCP,
+    PROVIDER_RUNWAY_MCP,
+    PROVIDER_HIGGSFIELD_MCP,
+    PROVIDER_HIGGSFIELD_WEB,
+    PROVIDER_RUNWAY_EGO,
+)
+DEFAULT_GENERATION_PROVIDER = PROVIDER_AUTO_MCP
 SOURCE_PREFIXES = ('user:', 'brief:', 'planner_revision:', 'workflow_default:')
 SHORTER_OVERRIDE_PREFIXES = ('user:', 'brief:')
 DEFAULT_DURATION_SEC = 15
@@ -30,6 +40,12 @@ CHANGE_POLICY = 'default_15_shorter_requires_explicit_user_or_brief'
 CREDIT_CHANGE_POLICY = 'credits_scene_needed_duration'
 VALID_CHANGE_POLICIES = (CHANGE_POLICY, CREDIT_CHANGE_POLICY)
 HIGGSFIELD_MODEL_PREFIX = 'higgsfield:'
+RUNWAY_MODEL_PREFIX = 'runway:'
+
+
+def is_mcp_provider(provider: str | None) -> bool:
+    """True when the provider route uses credit-based MCP (auto_mcp, runway_mcp, or higgsfield_mcp)."""
+    return str(provider or '').strip() in MCP_PROVIDER_ROUTES
 
 
 def model_bounds(model: str | None) -> tuple[int, int] | None:
@@ -37,8 +53,9 @@ def model_bounds(model: str | None) -> tuple[int, int] | None:
     name = str(model or '').strip()
     if name in MODEL_MAX_DURATION_SEC:
         return MODEL_MIN_DURATION_SEC.get(name, MIN_DURATION_SEC), MODEL_MAX_DURATION_SEC[name]
-    if name.startswith(HIGGSFIELD_MODEL_PREFIX) and len(name) > len(HIGGSFIELD_MODEL_PREFIX):
-        return MIN_DURATION_SEC, MAX_DURATION_SEC
+    for prefix in (HIGGSFIELD_MODEL_PREFIX, RUNWAY_MODEL_PREFIX):
+        if name.startswith(prefix) and len(name) > len(prefix):
+            return MIN_DURATION_SEC, MAX_DURATION_SEC
     return None
 
 
@@ -61,16 +78,16 @@ def project_provider(project: Path) -> str:
 
 
 def is_credit_based(project: Path) -> bool:
-    """True when generation spends credits (Higgsfield MCP or explicit Credits tier).
+    """True when generation spends credits (dual MCP routes auto_mcp/runway_mcp/higgsfield_mcp or Credits tier).
 
-    Per AGENTS.md §1.4 (owner 2026-11-28 / 2026-12-01), credit-based generation
+    Per AGENTS.md §1.4 (owner 2026-11-28 / 2026-12-01 / 2026-12-05), credit-based generation
     uses scene-needed duration (>= model min) instead of the 15s Unlimited lock.
     """
     project = Path(project).expanduser().resolve()
     concept = _json(project / 'preprod' / '00_concept' / 'concept_lock.json')
     if concept.get('generation_tier') == 'Credits':
         return True
-    return project_provider(project) == PROVIDER_HIGGSFIELD_MCP
+    return is_mcp_provider(project_provider(project))
 
 
 def _json(path: Path) -> dict:

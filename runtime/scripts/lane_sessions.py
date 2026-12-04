@@ -68,13 +68,13 @@ EGO_CLI = Path.home() / '.local/bin/ego-browser'
 def browser_stack_problem(route_key: str, provider: str | None = None) -> str:
     """'' when the browser stack for this route is ready, else the refusal.
 
-    Higgsfield MCP (`higgsfield_mcp`) runs through the MCP tool, not ego lite or Runway.
+    Dual/single MCP (`auto_mcp`, `runway_mcp`, `higgsfield_mcp`) runs through MCP tools, not ego lite or Runway browser.
     Higgsfield Web Unlimited (`higgsfield_web`) uses ego lite (`ego-browser`), not the Runway helper.
-    Runway (`runway_ego` or legacy None) requires ego lite + ego-migrated Runway helper.
+    Runway browser (`runway_ego` or legacy None) requires ego lite + ego-migrated Runway helper.
     """
     if route_key not in GUI_ROUTES:
         return ''
-    if provider == 'higgsfield_mcp' and route_key in RUNWAY_ROUTES:
+    if provider in ('auto_mcp', 'runway_mcp', 'higgsfield_mcp') and route_key in RUNWAY_ROUTES:
         return ''
     if not EGO_CLI.is_file():
         return f'EGO_BROWSER_UNAVAILABLE: {EGO_CLI} missing (ego lite onboarding)'
@@ -232,26 +232,51 @@ ego lite not reachable (`ego-browser ready` fails): PARTIAL, reason_code BROWSER
 """
 
 
-def higgsfield_mcp_production_prompt(project: Path, blocks: list[str], remaining: list[str], route: dict) -> str:
-    return f"""# Higgsfield MCP video production — released shelf blocks {', '.join(blocks)}
+def mcp_production_prompt(
+    project: Path,
+    blocks: list[str],
+    remaining: list[str],
+    route: dict,
+    *,
+    provider: str = 'auto_mcp',
+    routing: dict | None = None,
+) -> str:
+    selected = (routing or {}).get('selected_provider') or (
+        provider if provider in ('runway_mcp', 'higgsfield_mcp') else 'unselected'
+    )
+    fallback = (routing or {}).get('fallback_provider') or 'none'
+    summary = (routing or {}).get('summary') or ''
+    if selected == 'runway_mcp':
+        server_desc = '`runwayml` (`https://mcp.runwayml.com/mcp`, credits)'
+        ref_step = 'Pass approved reference image URLs / uploaded assets as required by the owner-designated Runway MCP tool.'
+    else:
+        server_desc = '`higgsfield` (`https://mcp.higgsfield.ai/mcp`, credits)'
+        ref_step = 'Upload required approved references via Higgsfield MCP `media_import_url` (or MCP media import) and pass the returned IDs.'
+    return f"""# Dual MCP video production — released shelf blocks {', '.join(blocks)}
 
 Model/effort: {route.get('model') or 'user default'} / {route.get('reasoning_effort') or 'user default'}.
 Project: {project}
-Provider route: `higgsfield_mcp` (official Higgsfield MCP `higgsfield`, `https://mcp.higgsfield.ai/mcp`, credits).
+Provider route: `{provider}` | Selected MCP: `{selected}` ({server_desc}) | Fallback MCP: `{fallback}`.
+Routing summary: {summary or 'Run `video-codex-runtime mcp-cycles select --project <p>` before submitting.'}
 Blocks for THIS session, in order: {', '.join(blocks)}
 Left for later (do not start them): {', '.join(remaining) or 'none'}
 
 Rules (AGENTS.md §1·§1.4·§2.5):
 1. Verify every block first: `video-codex-runtime preprod shelf-verify --project {project} --block <B>`.
-   Never edit, shorten, or translate a released prompt (if MAGI-2 is used, adapt `@ImageN` to `Image N` only in the MCP call payload while leaving the shelf file untouched).
-2. Use ONLY the owner-designated Higgsfield model declared in `preprod/04_shelf/<B>/settings.json` / user instruction. Never run unrequested comparison generations across other models.
-3. Credit-based duration (§1.4): submit only the block's locked `duration_sec` (needed shot sum >= model min, 4s for MAGI-2 / Seedance 2.5).
-4. Upload required approved references via Higgsfield MCP `media_import_url` (or MCP media import) and pass the returned IDs.
-5. Download each completed video, verify bytes/duration/codec via `ffprobe`, ingest via
-   `python3 /Users/gnudas/Documents/Codex/video-team-runtime/runtime/scripts/media_registry.py ingest --project {project} --file <file> --kind video --state candidate --work-item-id <B> --origin-lane seedance --provider higgsfield_mcp:<model> --prompt-hash <sha>`,
-   then record via `video-codex-runtime record-mcp-output --project {project} --block <B> --model <model> --asset-id <AST_...> [--job-id <id>]`.
-6. Do NOT open Runway, Aside, Chrome, or ego lite for Higgsfield MCP generation. If the `higgsfield` MCP tool is unavailable in this session, return `PARTIAL` with `reason_code: OTHER` asking the director (MCP-connected session) to run generation.
+   Never edit, shorten, or translate a released prompt (if MAGI-2 on Higgsfield is used, adapt `@ImageN` to `Image N` only in the MCP call payload while leaving the shelf file untouched).
+2. Use ONLY the owner-designated model declared in `preprod/04_shelf/<B>/settings.json` / user instruction. Never run unrequested comparison generations across providers or models.
+3. Credit-based duration (§1.4): submit only the block's locked `duration_sec` (needed shot sum >= model min, 4s for Seedance 2.5 / MAGI-2 / `higgsfield:*` / `runway:*`).
+4. Check reset-cycle routing (`video-codex-runtime mcp-cycles select --project {project}`). If the primary MCP provider runs out of credits mid-batch and `provider == auto_mcp`, record the exhausted state (`mcp-cycles set --provider <p> --credits 0 --status exhausted`) and automatically switch to the fallback MCP provider. If both are exhausted (`MCP_CREDITS_EXHAUSTED`), stop and report `NEEDS_USER` — never switch to unapproved models or paid checkout.
+5. {ref_step}
+6. Download each completed video, verify bytes/duration/codec via `ffprobe`, ingest via
+   `python3 /Users/gnudas/Documents/Codex/video-team-runtime/runtime/scripts/media_registry.py ingest --project {project} --file <file> --kind video --state candidate --work-item-id <B> --origin-lane seedance --provider <runway_mcp|higgsfield_mcp>:<model> --prompt-hash <sha>`,
+   then record via `video-codex-runtime record-mcp-output --project {project} --block <B> --provider <runway_mcp|higgsfield_mcp> --model <model> --asset-id <AST_...> [--job-id <id>] [--credits-used <N>] [--remaining-credits <N>]`.
+7. Do NOT open Runway browser, Aside, Chrome, or ego lite for MCP generation. If the required MCP tool is unavailable in this session, return `PARTIAL` with `reason_code: OTHER` asking the director (MCP-connected session) to run generation.
 {result_contract(project, 'seedance')}"""
+
+
+def higgsfield_mcp_production_prompt(project: Path, blocks: list[str], remaining: list[str], route: dict) -> str:
+    return mcp_production_prompt(project, blocks, remaining, route, provider='higgsfield_mcp')
 
 
 def higgsfield_web_production_prompt(project: Path, blocks: list[str], remaining: list[str], route: dict) -> str:
