@@ -22,7 +22,7 @@ Story/quality craft: `/Users/gnudas/.codex/skills/videodirector/SKILL.md`. Stage
 Write `preprod/01_bible/style_bible.json`:
 - `palette_hex` 3–7 hex colours; `lighting` (Kelvin, key:fill, time of day); `texture` (grain/line/material); `lens_grammar` (focal lengths and when); `forbidden_looks`.
 - `style_block_en`: ≤600 chars of English look description. It is pasted **verbatim** into every video prompt, so it must be generic to the whole film (no per-shot action, no names of files or tools).
-- `characters[]`: `id` (`CHAR_*`), `identity_block_en` (≤350 chars English: age, hair, face, wardrobe, signature prop) and `sheet_ref_id` (the triptych reference image to be made in P3).
+- `characters[]`: `id` (`CHAR_*`), `identity_block_en` (≤350 chars English: age, hair, face, wardrobe, signature prop) and `sheet_ref_id` (the triptych reference image to be made in P3). For projects with Korean VO narration, voice cloning, or recurring lip-sync characters, also lock the voice-sheet route (`A: 외부 VO / B: 보이스 클론 / C: 립싱크`, per AGENTS.md §2.3b and `~/wiki/concepts/phonetic-pangram-voice-sheet.md`) before recording.
 - `locations[]`: `id` (`LOC_*`), `description_en`, `anchor_objects`.
 Run `preprod check --stage bible`, then `preprod lock --stage bible`.
 

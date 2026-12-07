@@ -110,6 +110,12 @@ P0 컨셉 선택, P2 콘티 승인(이미지 가이드 요약 포함), P4 선반
 
 Image Creator가 `image-prompt` 스킬 구조로 **영어** 프롬프트를 쓴다. **이미지 생성(및 Runway 음성 TTS/SFX 생성)은 항상 공식 MCP**를 사용한다(owner 2026-12-05: "런웨이에서 그 이미지나 음성 생성시에는 mcp 써주고 이외는 기존 방식 유지" — 기본 `auto_mcp` 듀얼 MCP 리셋 주기 우선 라우팅, `runway_unlimited_manual` 프로젝트에서도 P3 이미지와 Runway 음성은 **공식 Runway MCP `runwayml`** 사용; **모델은 owner 지정 필수, 프로바이더·모델 간 임의 비교 생성 금지**). 실제 건물·장비·차량·로봇은 기사·공식·설계사·Commons 실사진을 `source_photos[]`로 준비하고, 선택된 MCP에 맞춰 참조를 첨부한다(Higgsfield MCP는 `media_import_url` 업로드 ID 사용, Runway MCP는 승인 참조 URL/자산 전달). 생성된 후보 이미지는 `media/04_images_candidates_이미지후보/`에 `media_registry.py ingest --provider <runway_mcp|higgsfield_mcp>:<model>`로 등록하고 `record-mcp-output --provider <runway_mcp|higgsfield_mcp>`로 기록한 뒤 Image QC를 거쳐 `promote`한다. 내장 `image_gen`은 사용자가 명시 요청할 때만 쓴다. 한 reference = 한 프롬프트 = 한 이미지(grid/contact sheet 금지). 반복 인물은 승인된 모델시트를 먼저 만들어 참조로 붙인다(`runtime/references/character_sheet_prompt_standard.md`). 참조 누락을 무참조 생성이나 임의 API로 바꾸지 않는다. 장소 참조에는 소품·종이 여백을 넣지 않는다.
 
+### 2.3b 나레이션·보이스 시트 (Phonetic Pangram & Voice Sheet)
+
+나레이션·보이스 클론·반복 발화 캐릭터 립싱크는 `~/wiki/concepts/phonetic-pangram-voice-sheet.md`(자동 라우터 `phonetic-pangram-voice-sheet`)를 따른다.
+- **3경로 적용(과잉 적용 금지):** ① **외부 VO(`eleven_v4` 등)**는 한국어 음성 팬그램 + 2~3감정 사전 오디션(1~2크레딧)으로 보이스를 고정한 뒤 **연결 절 1테이크 통녹음(`[pause]` 영교차 분할)**·인접 줄 `previousText`/`nextText`·감정 태그 단일 테이크(무태그/유태그 비교 금지)·복합 외래어 명사구 붙여쓰기(`디지털트윈`) 적용, ② **보이스 클론(IVC/PVC·Qwen3-TTS)**은 한국어 음성 팬그램 + 5감정(차분·밝음·따뜻·속삭임·단호) 45~90초 클린 WAV(48kHz 24-bit)를 마스터 Voice Sheet로 1회 고정(Qwen3-TTS는 15~30초 핵심 구간 + `ref_text`, 본 대사 영어 태그 제거), ③ **반복 발화 립싱크(Seedance 2.5 등)**는 승인 3분할 캐릭터 시트 + Voice Sheet 오디오(`@AudioN`)를 결합(1회성 조연·화면 밖 VO 제외).
+- **필수 자동 검증 하네스:** 48kHz WAV 디코드 0, 영어 감정 태그 누출 0, 앞/끝말 잘림(`<= -35 dB` 감쇠) 통과, **파형 RMS(`10ms` 창, `-42 dBFS`, `>= 30ms` 유지) 실측 발화 시작 기준 자막 싱크(`f = ceil(onset_s * fps)`, `min_lead >= 0`)**, 다절 삭제 시 `>= 250ms` 무음 휴지(`-48~-53 dB`) 제로크로싱+12~15ms 페이드인 0크레딧 슬라이스.
+
 ### 2.4 영상 프롬프트 (Seedance / 듀얼 MCP / 수동 보드)
 
 - 모델 입력은 **영어만**. `preprod shelf-check`가 기계 검사한다(영어·NFC, 10000자 이하 — `auto_mcp`/`higgsfield_mcp`는 6,500자 권장 가이드 초과 시 advisory lint 경고, 첫 줄 `N seconds, ...`, `Shot k (a-bs):`, 숏별 shot size·angle·camera move·must-include, STYLE·IDENTITY 원문, `@ImageN`이 refs와 일치). 이어서 `prompt_packet_utils.attest` 통과 시 잠긴다. 규격 본문은 선택된 버전 스킬이 소유한다. 한 블록에서 두 버전을 함께 읽지 않는다. Higgsfield MAGI-2 제출 시에만 선반 파일은 그대로 두고 MCP 호출 payload에서 `@ImageN`을 `Image N`으로 어댑트한다.
@@ -137,6 +143,8 @@ Image Creator가 `image-prompt` 스킬 구조로 **영어** 프롬프트를 쓴�
 - 가편·미리보기도 각 블록용으로 생성된 클립만 그 블록 자리에 쓴다. 없거나 바뀐 장면을 다른 블록 클립 조각으로 메우는 자리표시 몽타주는 만들지 않는다(사용자 11-14 "있는거로 어거지로 편집하는 관성은 없애라"). 빈 자리는 기획에 블록으로 추가해 생성하고, 그동안 가편에서는 검은 화면으로 비운다.
 - QC는 해부학, 손·물체, 인물 소실, 정체성, 시선, 옷 글자, crop drift, 반복 샷, jitter, freeze, 1-frame flash, 자막 겹침을 확인한다. 실패 클립은 재생성·교체한다(편집으로 숨기지 않음).
 - 실제 파일 경로·크기와, 영상/음악이면 duration·codec을 확인하기 전 완료로 표시하지 않는다. 상태·프롬프트·계획만으로 완료를 주장하지 않는다.
+- **4K 진입 전 720p·팩트·파형 싱크 잠금 (`wiki/concepts/public-promo-4k-post-production-playbook.md`):** 공공·홍보 영상은 공식 사업명·수치·대본·720p 프록시·최종 오디오를 완전 승인받은 뒤 4K 마스터를 1회 인코딩한다. 자막 보이스 싱크는 Whisper 어절 시각 단독 신뢰를 금지하고 파형 RMS(`10ms` 창, `-42 dBFS`, `>=30ms` 유지) 실측 발화 시작으로 `min_lead >= 0`을 검증하며, 25fps AI 생성 클립은 타임라인 투입 전 복제 프레임을 검출·제거한다.
+- **국소 수정·디스크 롤링 정리:** 4K 단계의 국소 수정(`<5%` 프레임)은 전체 재인코딩 대신 GOP 경계 세그먼트 패치를 우선하며, 새 4K 판이 QC를 통과하면 직전 4K 및 구버전 중간 캐시를 즉시 `~/.Trash`로 정리하고 프로젝트 종료 시 외장 SSD MD5 아카이브 후 정리한다(원본 소스·최종본 보존, 영구 삭제 금지).
 - Package는 `seedance_qc` PASS 뒤 승인 클립을 이야기 순서대로 `media/09_final_최종본/<project>_package/`에 모으고(`clip_order.csv/json` 포함) registry에 `--kind package`로 등록한다. 자르기·리타이밍·master 조립은 하지 않는다.
 
 ## 5. 안전과 스폰 제한
