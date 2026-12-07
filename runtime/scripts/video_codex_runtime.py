@@ -1823,6 +1823,59 @@ def _mcp_action_name(provider: str, kind: str) -> str:
     return 'MCP_IMAGE_PRODUCTION' if kind == 'image' else 'MCP_VIDEO_PRODUCTION'
 
 
+def stage_context(result: dict) -> dict:
+    """Small, advisory context for the action actually selected by next.
+
+    Do not rerun gates, inspect creative files, load the wiki, or change routing.
+    Commands are templates, not permission to execute them or approve media.
+    """
+    pre = 'runtime/docs/preprod_voice_and_prompts.md'
+    tracks = 'runtime/docs/tracks_mcp_and_manual.md'
+    qc = 'runtime/docs/media_qc_and_4k_gates.md'
+    execution = result.get('default_execution') or {}
+    action = execution.get('action', '')
+    routes = result.get('next_dispatch') or []
+    # Session routing filters director; use that same first executable lane.
+    if action == 'DISPATCH_LANE_SESSION':
+        routes = [r for r in routes if r.get('lane') != 'director']
+    route = routes[0] if routes else {}
+    lane = execution.get('lane') or route.get('lane')
+    phase = execution.get('phase') or route.get('phase')
+    if not lane and result.get('user_actions_required'):
+        lane = result['user_actions_required'][0].get('lane')
+    if action in {'ASK_USER', 'LOCK_STAGE', 'DIRECTOR_IN_MAIN_THREAD'} and execution.get('gate'):
+        return {'docs': [pre], 'harnesses': []}
+    if 'MCP' in action or action == 'RUNWAY_UNLIMITED_MANUAL_BOARD' or (
+            lane == 'seedance' and phase == 'production'):
+        docs = [tracks]
+        if 'IMAGE_PRODUCTION' in action:
+            docs.append(pre)
+        return {'docs': docs, 'harnesses': []}
+    qc_harnesses = {
+        'seedance_qc': [
+            'python3 runtime/scripts/clip_cadence_check.py <VIDEO> --fps-target 24',
+            'python3 runtime/scripts/audio_sync_harness.py check --wav <WAV> --manifest-json <WORDS_JSON>',
+        ],
+        # No master assembly is added to the rail. The second command is only
+        # relevant to a separately requested 4K handoff, as explained in docs.
+        'package': [
+            'python3 runtime/scripts/media_registry.py audit --project <PROJECT>',
+            'python3 runtime/scripts/post_4k_gate.py check --checklist-json <4K_CHECKLIST_JSON>',
+        ],
+        'image_qc': [
+            'python3 runtime/scripts/media_registry.py audit --project <PROJECT>',
+        ],
+    }
+    if lane in qc_harnesses:
+        return {'docs': [qc], 'harnesses': qc_harnesses[lane]}
+    if lane in {'music', 'flow'}:
+        return {'docs': [tracks, pre] if lane == 'music' else [tracks], 'harnesses': []}
+    if lane in {'director', 'planner', 'seedance', 'image_creator_01', 'image_creator_02'}:
+        return {'docs': [pre], 'harnesses': []}
+    unfinished = [s for s in (result.get('preprod') or {}).get('stages', []) if s.get('state') != 'LOCKED']
+    return {'docs': [pre if unfinished else qc], 'harnesses': []}
+
+
 def next_cmd(args) -> None:
     project = Path(args.project).expanduser().resolve()
     result = lane_gates.next_actions(project)
@@ -2066,6 +2119,7 @@ def next_cmd(args) -> None:
                                   'session_result.json, talk to the user. Do not do lane work in the main thread.'),
             }
     result['next_dispatch'] = dispatch
+    result['stage_context'] = stage_context(result)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
